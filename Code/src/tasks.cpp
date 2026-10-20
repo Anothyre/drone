@@ -34,14 +34,14 @@ TaskHandle_t TaskWLED_Handle = NULL;
     // REAL-TIME TASKS (CORE 1)
     // =======================
 
-    // xTaskCreatePinnedToCore(
-    //     TaskIMU,
-    //     "IMU_Task",
-    //     8192,
-    //     NULL,
-    //     6, // highest priority
-    //     &TaskIMU_Handle,
-    //     CORE_REALTIME);
+    xTaskCreatePinnedToCore(
+        TaskIMU,
+        "IMU_Task",
+        8192,
+        NULL,
+        6, // highest priority
+        &TaskIMU_Handle,
+        CORE_REALTIME);
 
     // xTaskCreatePinnedToCore(
     //     TaskControl, // PID
@@ -69,14 +69,14 @@ TaskHandle_t TaskWLED_Handle = NULL;
     // SENSOR TASKS
     // =======================
 
-    xTaskCreatePinnedToCore(
-        TaskGPS, // gps task
-        "GPS_Task",
-        4096,
-        NULL,
-        3,
-        &TaskGPS_Handle,
-        CORE_COMMS);
+    // xTaskCreatePinnedToCore(
+    //     TaskGPS, // gps task
+    //     "GPS_Task",
+    //     4096,
+    //     NULL,
+    //     3,
+    //     &TaskGPS_Handle,
+    //     CORE_COMMS);
 
     // xTaskCreatePinnedToCore(
     //     TaskBaro, // barometer task
