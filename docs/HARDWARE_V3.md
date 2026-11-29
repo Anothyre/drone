@@ -50,6 +50,7 @@ Verified against the manufactured V3 KiCad schematic (`Core.kicad_sch`, `Periphe
 ## 3. Sensor & Analog Scaling Details
 - **BNO055 IMU (`U5`)**: Configured in **UART mode** (`PS1` pad 5 = `+3V3`, `PS0` pad 6 = `GND`, `COM2`/`COM3` = `GND`, `~BOOT_LOAD_PIN` pad 4 pulled high via `R7 = 10 kΩ`). Default UART parameters: `115200 baud, 8-N-1`. Datasheet: [`BNO055_Datasheet.pdf`](datasheets/BNO055_Datasheet.pdf).
 - **DPS368 Barometer (`U7`)**: 4-wire **SPI** on `FSPI` (`SCK=36, MOSI=35, MISO=37, CS=34`). Datasheet: [`DPS368_Datasheet.pdf`](datasheets/DPS368_Datasheet.pdf).
+- **GPS (`GPIO17–18`)**: `GY-NEO8M` (`u-blox NEO-8M` with external active ceramic patch antenna, connected via 30 cm 4-pin 2.54 mm jumper cable; `9600 baud` default NMEA, configurable via UBX).
 - **Battery Voltage (`GPIO5`, `ADC1_CH4`)**:
   $$V_{\text{BATT}} = V_{\text{ADC}} \cdot \frac{R_9 + R_{10}}{R_{10}} = V_{\text{ADC}} \cdot \frac{43\,\text{k}\Omega + 10\,\text{k}\Omega}{10\,\text{k}\Omega} = 5.3 \cdot V_{\text{ADC}}$$
   At full 4S LiPo (`16.8 V`), `V_ADC ≈ 3.17 V` (safe within `0–3.3 V`, though near the upper end of the ESP32-S3 ADC linear range; always calibrate with a multimeter). Because `GPIO5` and `GPIO6` are on **`ADC1`**, they work concurrently with Wi-Fi.
@@ -59,10 +60,10 @@ Verified against the manufactured V3 KiCad schematic (`Core.kicad_sch`, `Periphe
 
 ## 4. Airframe, Motors & ESCs
 
-- **Battery**: 4S LiPo (`14.8 V` nominal, `16.8 V` full).
-- **Motors**: `2212 / 920KV` brushless outrunners.
-  - **Propeller limit**: Printed bell rating is `3S/PROP 1045`, **`4S/PROP 8045`** — always use `8045` props on 4S (running `1045` at 16.8 V risks overheating motors and ESCs).
-- **ESCs**: Generic `40A 2–4S` Brushless ESCs with integrated `5 V / 3 A` BEC.
+- **Battery**: `CNHL 5000 mAh 4S 40C` LiPo (`14.8 V` nominal, `16.8 V` full; native XT90 adapted to XT60; ~520 g; 200 A continuous discharge rating — always bench-test with props off / smoke stopper and maintain an instant 1-button kill-switch).
+- **Motors & Propellers**: 2x CW + 2x CCW `2212 / 920KV` brushless outrunners (`3.5 mm` gold bullet connectors) paired with **`9450` (`9.4 × 5.0"`) self-locking propellers**.
+  - **Thermal Limit**: Motor bells specify `3S/PROP 1045`, `4S/PROP 8045`. With `9450` props on 4S, hover is safe (~35% throttle, ~4–6 A/motor around ~1.3 kg AUW), **provided firmware enforces a software max-throttle cap (`~0.70–0.75`)** so full-stick `16.8 V` bursts do not overheat motors or ESCs.
+- **ESCs**: Generic `40A 2–4S` Brushless ESCs with integrated `5 V / 3 A` BEC (note: one unit burned out during V1 testing — never stall an armed motor).
   - **Protocol**: Standard **Servo PWM (`1000–2000 µs` pulse width, `50–400 Hz` — no DShot)**.
   - **Calibration & Arming**: Require one-time throttle-range calibration and a stable `1000 µs` idle signal at boot to arm.
   - **Wiring**: All 4 3-pin BEC plugs (`Pad 1 = GND [Brown/Black]`, `Pad 2 = +5V [Red]`, `Pad 3 = PWM [Orange/Yellow]`) can remain fully connected simultaneously thanks to V3's `BAT60B` Schottky OR-ing diodes (`D2, D3, D6, D7`).
@@ -77,6 +78,5 @@ Verified against the manufactured V3 KiCad schematic (`Core.kicad_sch`, `Periphe
    - **Action**: Keep the SD slot **empty** unless `J3` pad 6 has been physically cut from `+3V3` and wire-jumpered to `GND`.
 2. **`BNO055` UART shares `GPIO43/44` (`U0TXD/U0RXD`) with ESP32-S3 ROM Bootloader:**
    - Verified on hardware: BNO055 communication recovers reliably after a cold power-cycle (USB unplug/replug), proving physical V3 `GPIO43/44` PCB routing is intact.
-   - Warm MCU resets/uploads leave `+3V3` continuous while ESP32-S3 ROM `UART0` (`GPIO43`) emits `115200 baud` boot logs directly into `BNO055 RXD`, desynchronizing/latching its UART receiver.
-   - Note the distinction in [`BNO055_Datasheet.pdf`](datasheets/BNO055_Datasheet.pdf): UART error `0xEE 0x07` is **`BUS_OVER_RUN_ERROR`** (p. 103, caused by high-rate UART polling without retry), whereas `SYS_ERR = 0x07` (p. 75) refers to low-power mode availability; `PWR_MODE` (`0x3E`, p. 20) defaults to `0x00` (`Normal Mode`) at POR.
-   - **Firmware Mitigation**: Route all firmware logging exclusively through native USB (`ARDUINO_USB_MODE=1` / `USB_SERIAL_JTAG`), never initialize `UART0` console logging on `GPIO43/44`, pulse `GPIO7` (`IMU ~RESET`) LOW for `>= 20–50 ms` with TX idle/low after MCU boot followed by `>= 650–850 ms` wait, explicitly write `PWR_MODE (0x3E) = 0x00` in `CONFIGMODE`, handle `0xEE 0x07` with pacing + retries, and prefer `IMU` fusion mode (`0x08`, Accel+Gyro) over `NDOF` (`0x0C`) on the airframe to avoid magnetic interference from 4S motor currents.
+   - Datasheet facts ([`BNO055_Datasheet.pdf`](datasheets/BNO055_Datasheet.pdf)): UART error `0xEE 0x07` is **`BUS_OVER_RUN_ERROR`** (p. 103, caused by high-rate UART polling without retry), whereas `SYS_ERR = 0x07` (p. 75) refers to low-power mode availability; `PWR_MODE` (`0x3E`, p. 20) defaults to `0x00` (`Normal Mode`) at POR.
+   - **Unverified Hypothesis to Test in Stage 0**: Warm MCU resets/uploads leave `+3V3` continuous while ESP32-S3 ROM `UART0` (`GPIO43`) emits `115200 baud` boot logs directly into `BNO055 RXD`, potentially latching/desynchronizing its UART receiver. In Stage 0, empirically test routing logs exclusively over native USB (`ARDUINO_USB_MODE=1`), pulsing `GPIO7` (`IMU ~RESET`) LOW for `>= 20–50 ms` with TX idle/low after boot followed by `>= 650–850 ms` wait, explicitly writing `PWR_MODE (0x3E) = 0x00`, handling `0xEE 0x07` with pacing + retries, and preferring `IMU` fusion mode (`0x08`, Accel+Gyro) over `NDOF` (`0x0C`) on the airframe.
