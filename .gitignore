@@ -24,6 +24,11 @@ node_modules/
 fp-info-cache
 ~*
 
+# Secrets & Local Exports
+.env
+.env.*
+discord_export/
+
 # OS
 .DS_Store
 Thumbs.db

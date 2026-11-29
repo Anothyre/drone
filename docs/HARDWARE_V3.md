@@ -57,12 +57,26 @@ Verified against the manufactured V3 KiCad schematic (`Core.kicad_sch`, `Periphe
 
 ---
 
-## 4. Known V3 Hardware Errata
+## 4. Airframe, Motors & ESCs
+
+- **Battery**: 4S LiPo (`14.8 V` nominal, `16.8 V` full).
+- **Motors**: `2212 / 920KV` brushless outrunners.
+  - **Propeller limit**: Printed bell rating is `3S/PROP 1045`, **`4S/PROP 8045`** — always use `8045` props on 4S (running `1045` at 16.8 V risks overheating motors and ESCs).
+- **ESCs**: Generic `40A 2–4S` Brushless ESCs with integrated `5 V / 3 A` BEC.
+  - **Protocol**: Standard **Servo PWM (`1000–2000 µs` pulse width, `50–400 Hz` — no DShot)**.
+  - **Calibration & Arming**: Require one-time throttle-range calibration and a stable `1000 µs` idle signal at boot to arm.
+  - **Wiring**: All 4 3-pin BEC plugs (`Pad 1 = GND [Brown/Black]`, `Pad 2 = +5V [Red]`, `Pad 3 = PWM [Orange/Yellow]`) can remain fully connected simultaneously thanks to V3's `BAT60B` Schottky OR-ing diodes (`D2, D3, D6, D7`).
+
+---
+
+## 5. Known V3 Hardware Errata
 
 1. **CRITICAL — MicroSD Socket `J3` (`502570-0893`) Pin 6 (`VSS`) wired to `+3V3`:**
    - On the V3 PCB, both `pad 4 (VDD)` and `pad 6 (VSS / Card Ground)` of `J3` are connected to `+3V3` (only the metallic shield `pad 9` is on `GND`).
    - **Impact**: An inserted SD card receives `0 V` across `VDD–VSS`, and its internal ESD protection diodes can clamp the shared `FSPI` lines (`GPIO35/36/37`) whenever they pull `LOW`, corrupting `DPS368` barometer SPI traffic.
    - **Action**: Keep the SD slot **empty** unless `J3` pad 6 has been physically cut from `+3V3` and wire-jumpered to `GND`.
 2. **`BNO055` UART shares `GPIO43/44` (`U0TXD/U0RXD`) with ESP32-S3 ROM Bootloader:**
-   - Every ESP32-S3 reset emits ROM bootloader text at `115200 baud` on `GPIO43` (`U0TXD`) directly into `BNO055 RXD` while the sensor is booting.
-   - **Firmware Mitigation**: Route all firmware logging exclusively through native USB (`ARDUINO_USB_MODE=1` / `USB_SERIAL_JTAG`), never initialize `UART0` console logging on `GPIO43/44`, and pulse `GPIO7` (`IMU ~RESET`) **after** MCU boot finishes before opening the IMU UART.
+   - Verified on hardware: BNO055 communication recovers reliably after a cold power-cycle (USB unplug/replug), proving physical V3 `GPIO43/44` PCB routing is intact.
+   - Warm MCU resets/uploads leave `+3V3` continuous while ESP32-S3 ROM `UART0` (`GPIO43`) emits `115200 baud` boot logs directly into `BNO055 RXD`, desynchronizing/latching its UART receiver.
+   - Note the distinction in [`BNO055_Datasheet.pdf`](datasheets/BNO055_Datasheet.pdf): UART error `0xEE 0x07` is **`BUS_OVER_RUN_ERROR`** (p. 103, caused by high-rate UART polling without retry), whereas `SYS_ERR = 0x07` (p. 75) refers to low-power mode availability; `PWR_MODE` (`0x3E`, p. 20) defaults to `0x00` (`Normal Mode`) at POR.
+   - **Firmware Mitigation**: Route all firmware logging exclusively through native USB (`ARDUINO_USB_MODE=1` / `USB_SERIAL_JTAG`), never initialize `UART0` console logging on `GPIO43/44`, pulse `GPIO7` (`IMU ~RESET`) LOW for `>= 20–50 ms` with TX idle/low after MCU boot followed by `>= 650–850 ms` wait, explicitly write `PWR_MODE (0x3E) = 0x00` in `CONFIGMODE`, handle `0xEE 0x07` with pacing + retries, and prefer `IMU` fusion mode (`0x08`, Accel+Gyro) over `NDOF` (`0x0C`) on the airframe to avoid magnetic interference from 4S motor currents.
