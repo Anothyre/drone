@@ -1,3 +1,29 @@
-Drone_Flight_Controller-backups/
+# Build & Toolchain
+.pio/
+build/
+sdkconfig
+sdkconfig.old
+
+# IDEs & Editors
+.vscode/
+.idea/
+*.iml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / Web
+node_modules/
+
+# KiCad Backups & Caches
+*.bak
+*-backups/
 fp-info-cache
 ~*
+
+# OS
+.DS_Store
+Thumbs.db
