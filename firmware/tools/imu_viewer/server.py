@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 import queue
+import re
 import shutil
 import signal
 import sys
@@ -27,6 +28,16 @@ REPO_ROOT = VIEWER_DIR.parents[2]
 PCB_V3_PATH = REPO_ROOT / "KiCAD" / "Drone_Flight_Controller" / "Drone_Flight_Controller.kicad_pcb"
 STL_FALLBACK_PATH = REPO_ROOT / "CAD" / "Drone_Flight_Controller.stl"
 CHUNK_SIZE = 256 * 1024
+
+_BARO_RE = re.compile(
+    r"^\[BARO\]\s+valid=(YES|NO)\s+P=([-0-9.]+)\s+hPa\s+T=([-0-9.]+)\s+C\s+rel_alt=([-0-9.]+)\s+m"
+)
+_POWER_RE = re.compile(
+    r"^\[POWER\]\s+valid=(YES|NO)\s+batt=([-0-9.]+)\s+V\s+curr_sense=([-0-9.]+)\s+V\s+source=(\w+)"
+)
+_GPS_RE = re.compile(
+    r"^\[GPS\]\s+detected=(YES|NO)\s+fix=(YES|NO)\s+sats=(\d+).*?lat=([-0-9.]+)\s+lon=([-0-9.]+)\s+alt=([-0-9.]+)\s+m"
+)
 
 
 def decode_calib(calib_val: int) -> dict[str, int]:
@@ -86,13 +97,15 @@ def parse_env_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
     if len(parts) != 9:
         return None
     try:
+        batt_v = float(parts[4])
         return {
             "type": "env",
             "t_ms": int(parts[1]),
             "pressure_pa": float(parts[2]),
             "temp_c": float(parts[3]),
-            "batt_v": float(parts[4]),
+            "batt_v": batt_v,
             "curr_a": float(parts[5]),
+            "on_battery": batt_v > 6.0,
             "led_mask": int(parts[6], 0) & 0x7F,
             "wifi_on": bool(int(parts[7])),
             "armed": bool(int(parts[8])),
@@ -155,6 +168,41 @@ def parse_telemetry_line(line: str, is_mock: bool = False) -> dict[str, Any] | N
         return parse_gps_line(s, is_mock)
     if s.startswith("MOT,"):
         return parse_mot_line(s, is_mock)
+
+    bm = _BARO_RE.match(s)
+    if bm and bm.group(1) == "YES":
+        return {
+            "type": "baro_report",
+            "pressure_pa": float(bm.group(2)) * 100.0,
+            "temp_c": float(bm.group(3)),
+            "alt_m": float(bm.group(4)),
+            "mock": is_mock,
+        }
+
+    pm = _POWER_RE.match(s)
+    if pm and pm.group(1) == "YES":
+        return {
+            "type": "power_report",
+            "batt_v": float(pm.group(2)),
+            "curr_sensor_v": float(pm.group(3)),
+            "on_battery": pm.group(4) == "BATTERY",
+            "mock": is_mock,
+        }
+
+    gm = _GPS_RE.match(s)
+    if gm:
+        return {
+            "type": "gps",
+            "t_ms": 0,
+            "uart_alive": gm.group(1) == "YES",
+            "fix_type": 3 if gm.group(2) == "YES" else 0,
+            "sats": int(gm.group(3)),
+            "lat": float(gm.group(4)),
+            "lon": float(gm.group(5)),
+            "alt_m": float(gm.group(6)),
+            "mock": is_mock,
+        }
+
     if s.startswith("[CMD]"):
         return {"type": "ack", "msg": s, "mock": is_mock}
     return None
@@ -181,6 +229,21 @@ class TelemetryHub:
         self._sub_lock = threading.Lock()
         self._subscribers: set[queue.Queue[str]] = set()
         self._latest_by_type: dict[str, str] = {}
+        self._env_cache: dict[str, Any] = {
+            "type": "env",
+            "t_ms": 0,
+            "pressure_pa": None,
+            "temp_c": None,
+            "alt_m": 0.0,
+            "batt_v": None,
+            "curr_a": None,
+            "curr_sensor_v": None,
+            "on_battery": None,
+            "led_mask": 0x01,
+            "wifi_on": False,
+            "armed": False,
+            "mock": mock,
+        }
 
         self._serial_lock = threading.Lock()
         self._serial: serial.Serial | None = None
@@ -190,6 +253,8 @@ class TelemetryHub:
         self._mock_led_mask = 0x01  # Heartbeat LED on
         self._mock_wifi_on = False
         self._mock_seq_until = 0.0
+        self._mock_alt_zero = 0.0
+        self._mock_last_alt = 0.0
 
     def subscribe(self) -> queue.Queue[str]:
         q: queue.Queue[str] = queue.Queue(maxsize=64)
@@ -207,8 +272,27 @@ class TelemetryHub:
             self._subscribers.discard(q)
 
     def publish(self, sample: dict[str, Any]) -> None:
-        payload = f"data: {json.dumps(sample, separators=(',', ':'))}\n\n"
         msg_type = str(sample.get("type", "imu"))
+        if msg_type in ("baro_report", "power_report"):
+            with self._sub_lock:
+                if msg_type == "baro_report":
+                    self._env_cache["pressure_pa"] = sample["pressure_pa"]
+                    self._env_cache["temp_c"] = sample["temp_c"]
+                    self._env_cache["alt_m"] = sample["alt_m"]
+                else:
+                    self._env_cache["batt_v"] = sample["batt_v"]
+                    self._env_cache["curr_sensor_v"] = sample["curr_sensor_v"]
+                    self._env_cache["on_battery"] = sample["on_battery"]
+                self._env_cache["mock"] = sample.get("mock", False)
+                merged = dict(self._env_cache)
+            self.publish(merged)
+            return
+
+        if msg_type == "env":
+            with self._sub_lock:
+                self._env_cache.update(sample)
+
+        payload = f"data: {json.dumps(sample, separators=(',', ':'))}\n\n"
         with self._sub_lock:
             if msg_type in ("imu", "env", "gps", "mot"):
                 self._latest_by_type[msg_type] = payload
@@ -225,8 +309,12 @@ class TelemetryHub:
 
     def _format_wire_cmd(self, payload: dict[str, Any]) -> tuple[str | None, str]:
         cmd = str(payload.get("cmd", "")).strip()
-        if cmd in ("i", "n"):
+        if cmd in ("i", "n", "z", "b", "l", "a", "r", "s"):
             return cmd, cmd
+        if cmd == "!BEEP":
+            return "b", "buzzer=OK"
+        if cmd == "!LEDSEQ":
+            return "l", "led_sweep=OK"
         if cmd == "!LED":
             idx = payload.get("idx")
             val = 1 if payload.get("val") else 0
@@ -235,15 +323,6 @@ class TelemetryHub:
             if isinstance(idx, int) and 0 <= idx <= 6:
                 return f"!LED {idx} {val}\n", f"led {idx}={val}"
             return None, "invalid LED index"
-        if cmd == "!LEDSEQ":
-            return "!LEDSEQ\n", "led sequence"
-        if cmd == "!BEEP":
-            try:
-                ms = int(payload.get("ms", 150))
-            except (TypeError, ValueError):
-                return None, "invalid beep duration"
-            ms = max(20, min(500, ms))
-            return f"!BEEP {ms}\n", f"beep {ms}ms"
         if cmd == "!WIFI":
             val = 1 if payload.get("val") else 0
             return f"!WIFI {val}\n", f"wifi={'ON' if val else 'OFF'}"
@@ -265,6 +344,23 @@ class TelemetryHub:
                 if cmd == "n":
                     self._mock_mode = "NDOF"
                     return True, "NDOF"
+                if cmd == "z":
+                    self._mock_alt_zero = self._mock_last_alt
+                    self.publish({"type": "ack", "msg": "[CMD] baro_tare=0.00 m", "mock": True})
+                    return True, "baro_tare=0.00 m"
+                if cmd in ("b", "!BEEP"):
+                    self.publish({"type": "ack", "msg": "[CMD] buzzer=OK", "mock": True})
+                    return True, "buzzer=OK"
+                if cmd in ("l", "!LEDSEQ"):
+                    self._mock_seq_until = time.monotonic() + 2.1
+                    self.publish({"type": "ack", "msg": "[CMD] led_sweep=OK", "mock": True})
+                    return True, "led_sweep=OK"
+                if cmd == "a":
+                    self.publish({"type": "ack", "msg": "[CMD] report=OK", "mock": True})
+                    return True, "report=OK"
+                if cmd in ("r", "s"):
+                    self.publish({"type": "ack", "msg": f"[CMD] {cmd}=OK", "mock": True})
+                    return True, f"{cmd}=OK"
                 if cmd == "!LED":
                     idx = payload.get("idx")
                     val = 1 if payload.get("val") else 0
@@ -273,13 +369,6 @@ class TelemetryHub:
                     else:
                         bit = 1 << int(idx)
                         self._mock_led_mask = (self._mock_led_mask | bit) if val else (self._mock_led_mask & ~bit)
-                    self.publish({"type": "ack", "msg": f"[CMD] {desc}", "mock": True})
-                    return True, desc
-                if cmd == "!LEDSEQ":
-                    self._mock_seq_until = time.monotonic() + 2.1
-                    self.publish({"type": "ack", "msg": "[CMD] led=SEQ", "mock": True})
-                    return True, "SEQ"
-                if cmd == "!BEEP":
                     self.publish({"type": "ack", "msg": f"[CMD] {desc}", "mock": True})
                     return True, desc
                 if cmd == "!WIFI":
@@ -331,6 +420,7 @@ class TelemetryHub:
             with self._mock_lock:
                 mode = self._mock_mode
                 wifi_on = self._mock_wifi_on
+                alt_zero = self._mock_alt_zero
                 if now < self._mock_seq_until:
                     step = int((t * 10) % 7)
                     led_mask = 1 << step
@@ -364,10 +454,12 @@ class TelemetryHub:
                 "mock": True,
             })
 
-            # 10 Hz ENV (Baro lift wave 0..0.48m, 4S LiPo, LEDs, Wi-Fi)
             if tick % 5 == 0:
-                alt_m = 0.24 * (1.0 - math.cos(t * 0.45))  # 0.00 -> 0.48 m smooth hand lift
-                pressure_pa = 101325.0 - alt_m * 11.95
+                raw_alt = 0.24 * (1.0 - math.cos(t * 0.45))
+                with self._mock_lock:
+                    self._mock_last_alt = raw_alt
+                rel_alt = raw_alt - alt_zero
+                pressure_pa = 101325.0 - raw_alt * 11.95
                 temp_c = 24.4 + 0.12 * math.sin(t * 0.15)
                 batt_v = 15.42 - 0.02 * math.sin(t * 0.2)
                 curr_a = (0.46 if wifi_on else 0.34) + 0.015 * bin(led_mask).count("1")
@@ -376,15 +468,17 @@ class TelemetryHub:
                     "t_ms": t_ms,
                     "pressure_pa": round(pressure_pa, 2),
                     "temp_c": round(temp_c, 2),
+                    "alt_m": round(rel_alt, 3),
                     "batt_v": round(batt_v, 2),
                     "curr_a": round(curr_a, 2),
+                    "curr_sensor_v": round(curr_a * 0.1, 3),
+                    "on_battery": True,
                     "led_mask": led_mask,
                     "wifi_on": wifi_on,
                     "armed": False,
                     "mock": True,
                 })
 
-            # 2 Hz GPS
             if tick % 25 == 0:
                 self.publish({
                     "type": "gps",
@@ -427,7 +521,20 @@ class TelemetryHub:
                 with self._serial_lock:
                     self._serial = ser
                 print(f"[serial] connected {self.port} @ {self.baud}", flush=True)
+                # Request initial Baro/Power/GPS report once without blocking startup
+                if not self.stop_event.wait(0.3):
+                    with self._serial_lock:
+                        if self._serial is not None and self._serial.is_open:
+                            self._serial.write(b"a")
+                            self._serial.flush()
+                last_poll = time.monotonic()
                 while not self.stop_event.is_set():
+                    # Poll the sensor report (Baro/Power/GPS) at 2 Hz until firmware streams ENV/GPS itself
+                    if time.monotonic() - last_poll >= 0.5:
+                        last_poll = time.monotonic()
+                        with self._serial_lock:
+                            if self._serial is not None and self._serial.is_open:
+                                self._serial.write(b"a")
                     raw = ser.readline()
                     if not raw:
                         continue
