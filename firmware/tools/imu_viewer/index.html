@@ -3,19 +3,22 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>IMU 3D Viewer - V3</title>
+  <title>Flight Controller V3 - Digital Twin</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0e1116;
-      --panel: rgba(20, 24, 32, 0.84);
-      --border: rgba(255, 255, 255, 0.1);
-      --text: #e6edf3;
-      --muted: #8b949e;
-      --accent: #3b82f6;
+      --bg: #0c0f13;
+      --surface: rgba(16, 20, 26, 0.82);
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --ink: #e6ebf0;
+      --muted: #7d8794;
+      --signal: #e86a2c;
       --ok: #22c55e;
       --warn: #f59e0b;
       --bad: #ef4444;
+      --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -23,132 +26,347 @@
       height: 100%;
       overflow: hidden;
       background: var(--bg);
-      color: var(--text);
-      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      font-size: 13px;
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .mono {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
     }
     #canvas-wrap {
       position: fixed;
       inset: 0;
     }
-    #hud {
+    #callout-layer {
       position: fixed;
-      top: 14px;
-      left: 14px;
-      width: 268px;
-      padding: 12px 14px;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      backdrop-filter: blur(10px);
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      user-select: none;
+      inset: 0;
+      pointer-events: none;
+      overflow: visible;
     }
-    .row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
+    #callout-card {
+      position: fixed;
+      pointer-events: none;
+      display: none;
+      padding: 4px 8px;
+      background: rgba(12, 15, 19, 0.88);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      white-space: nowrap;
     }
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11px;
+    #callout-card .c-title {
+      font-size: 11.5px;
       font-weight: 600;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      padding: 3px 8px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid var(--border);
+      color: var(--ink);
+    }
+    #callout-card .c-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 1px;
+    }
+
+    /* Top-left unboxed inline telemetry strip */
+    #top-strip {
+      position: fixed;
+      top: 16px;
+      left: 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+      user-select: none;
+      pointer-events: none;
+    }
+    .strip-item {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      font-size: 12px;
+    }
+    .strip-sep {
+      width: 1px;
+      height: 11px;
+      background: var(--border);
+    }
+    .s-label {
+      color: var(--muted);
+      font-size: 11.5px;
+    }
+    .s-val {
+      color: var(--ink);
+      font-weight: 500;
     }
     .dot {
-      width: 7px;
-      height: 7px;
+      display: inline-block;
+      width: 6px;
+      height: 6px;
       border-radius: 50%;
       background: var(--muted);
+      align-self: center;
     }
     .dot.live { background: var(--ok); }
     .dot.mock { background: var(--warn); }
     .dot.off { background: var(--bad); }
-    .section-label {
-      font-size: 10px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.07em;
+
+    /* Left-middle unboxed attitude & gyro readout */
+    #attitude-panel {
+      position: fixed;
+      top: 56px;
+      left: 18px;
+      width: 210px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      user-select: none;
+      pointer-events: none;
+    }
+    .grp-label {
+      font-size: 11px;
       color: var(--muted);
       margin-bottom: 4px;
     }
-    .grid-3 {
+    .tri-row {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 6px;
+      gap: 8px;
     }
-    .grid-4 {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 6px;
+    .stat-cell {
+      border-top: 1px solid var(--border);
+      padding-top: 4px;
     }
-    .metric {
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.06);
-      border-radius: 6px;
-      padding: 5px 7px;
-      font-variant-numeric: tabular-nums;
-    }
-    .metric .k {
-      font-size: 10px;
+    .stat-cell .k {
+      font-size: 10.5px;
       color: var(--muted);
     }
-    .metric .v {
-      font-size: 13px;
+    .stat-cell .v {
+      font-size: 13.5px;
       font-weight: 600;
       margin-top: 1px;
+      color: var(--ink);
     }
-    .btn-row {
+    .calib-row {
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      border-top: 1px solid var(--border);
+      padding-top: 5px;
+    }
+    .calib-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .calib-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .calib-bars {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 2px;
+      height: 3px;
+    }
+    .calib-bars span {
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 1px;
+    }
+    .calib-bars[data-lvl="1"] span:nth-child(1) { background: var(--warn); }
+    .calib-bars[data-lvl="2"] span:nth-child(-n+2) { background: var(--warn); }
+    .calib-bars[data-lvl="3"] span { background: var(--ok); }
+
+    /* Altitude ruler tag next to board */
+    #alt-tag {
+      position: fixed;
+      pointer-events: none;
+      display: none;
+      font-size: 11px;
+      color: var(--muted);
+      padding-left: 6px;
+      border-left: 1px solid rgba(255, 255, 255, 0.25);
+    }
+
+    /* Bottom-center slim tactile console dock */
+    #dock {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      backdrop-filter: blur(12px);
+      user-select: none;
+      max-width: calc(100vw - 24px);
+      overflow-x: auto;
+    }
+    .dock-sep {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+      margin: 0 2px;
+      flex-shrink: 0;
+    }
+    .seg {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1px;
+      gap: 1px;
     }
     button {
       appearance: none;
-      border: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.05);
-      color: var(--text);
-      border-radius: 7px;
-      padding: 7px 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink);
+      font-family: var(--sans);
       font-size: 12px;
       font-weight: 500;
+      padding: 6px 10px;
+      border-radius: 6px;
       cursor: pointer;
-      transition: background 0.12s, border-color 0.12s;
+      white-space: nowrap;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
     }
     button:hover {
-      background: rgba(255, 255, 255, 0.11);
+      background: rgba(255, 255, 255, 0.07);
     }
     button.active {
-      background: rgba(59, 130, 246, 0.22);
-      border-color: rgba(59, 130, 246, 0.75);
+      background: rgba(232, 106, 44, 0.16);
+      border-color: rgba(232, 106, 44, 0.65);
       color: #fff;
     }
-    button.primary {
-      width: 100%;
-      background: rgba(255, 255, 255, 0.09);
+    button.mode-active {
+      background: rgba(255, 255, 255, 0.11);
+      color: #fff;
+    }
+    button.subtle-border {
+      border-color: var(--border);
+    }
+
+    /* Collapsible right-edge inspector drawer */
+    #drawer {
+      position: fixed;
+      top: 14px;
+      right: 14px;
+      bottom: 72px;
+      width: 288px;
+      padding: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      backdrop-filter: blur(12px);
+      overflow-y: auto;
+      display: none;
+      flex-direction: column;
+      gap: 16px;
+      user-select: none;
+    }
+    #drawer.open {
+      display: flex;
+    }
+    .d-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .d-title {
+      font-size: 12.5px;
       font-weight: 600;
     }
-    .cal-3 { color: var(--ok); }
-    .cal-1, .cal-2 { color: var(--warn); }
-    .cal-0 { color: var(--muted); }
+    .d-section {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .d-section-title {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .led-list {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+    }
+    .led-btn {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      font-size: 11.5px;
+      text-align: left;
+      background: rgba(255, 255, 255, 0.02);
+    }
+    .led-btn.on {
+      border-color: rgba(255, 255, 255, 0.24);
+      background: rgba(255, 255, 255, 0.06);
+    }
+    .led-pip {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.14);
+      flex-shrink: 0;
+    }
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      border-top: 1px solid var(--border);
+      padding-top: 6px;
+    }
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11.5px;
+    }
+    .kv-row .k { color: var(--muted); }
+    .motor-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 5px;
+      opacity: 0.48;
+      pointer-events: none;
+    }
+    .motor-slot {
+      border: 1px dashed var(--border-strong);
+      border-radius: 5px;
+      padding: 6px 4px;
+      text-align: center;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    #ack-line {
+      font-size: 11px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      padding-top: 6px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     #loader {
       position: fixed;
       left: 50%;
       top: 50%;
       transform: translate(-50%, -50%);
-      padding: 8px 14px;
-      border-radius: 8px;
-      background: var(--panel);
+      padding: 7px 12px;
+      border-radius: 6px;
+      background: var(--surface);
       border: 1px solid var(--border);
       color: var(--muted);
       font-size: 12px;
@@ -166,53 +384,149 @@
 </head>
 <body>
   <div id="canvas-wrap"></div>
+  <svg id="callout-layer">
+    <polyline id="callout-line" fill="none" stroke="rgba(230,235,240,0.48)" stroke-width="1" />
+    <circle id="callout-dot" r="2.5" fill="#e6ebf0" style="display:none" />
+  </svg>
+  <div id="callout-card">
+    <div class="c-title" id="callout-title"></div>
+    <div class="c-sub mono" id="callout-sub"></div>
+  </div>
+  <div id="alt-tag" class="mono"></div>
   <div id="loader">Lade V3-Platine...</div>
 
-  <aside id="hud">
-    <div class="row">
-      <span class="badge"><span id="status-dot" class="dot off"></span><span id="status-text">Verbinde</span></span>
-      <span style="font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11px;">
-        Overrun: <strong id="overrun-val" style="color: var(--text);">0</strong>
-      </span>
-    </div>
+  <header id="top-strip">
+    <span class="strip-item">
+      <span id="status-dot" class="dot off"></span>
+      <span id="status-text" class="s-val">Verbinde</span>
+    </span>
+    <span class="strip-sep"></span>
+    <span class="strip-item">
+      <span class="s-label">Overrun</span>
+      <span id="overrun-val" class="s-val mono">0</span>
+    </span>
+    <span class="strip-sep"></span>
+    <span class="strip-item">
+      <span class="s-label">Akku</span>
+      <span id="strip-batt" class="s-val mono">—</span>
+    </span>
+    <span class="strip-sep"></span>
+    <span class="strip-item">
+      <span class="s-label">Baro</span>
+      <span id="strip-baro" class="s-val mono">—</span>
+    </span>
+    <span class="strip-sep"></span>
+    <span class="strip-item">
+      <span class="s-label">GPS</span>
+      <span id="strip-gps" class="s-val mono">—</span>
+    </span>
+  </header>
 
+  <section id="attitude-panel">
     <div>
-      <div class="section-label">Orientierung (°)</div>
-      <div class="grid-3">
-        <div class="metric"><div class="k">Roll</div><div class="v" id="roll-val">0.0</div></div>
-        <div class="metric"><div class="k">Pitch</div><div class="v" id="pitch-val">0.0</div></div>
-        <div class="metric"><div class="k">Yaw</div><div class="v" id="yaw-val">0.0</div></div>
+      <div class="grp-label">Lage (°)</div>
+      <div class="tri-row">
+        <div class="stat-cell"><div class="k">Roll</div><div class="v mono" id="roll-val">0.0</div></div>
+        <div class="stat-cell"><div class="k">Pitch</div><div class="v mono" id="pitch-val">0.0</div></div>
+        <div class="stat-cell"><div class="k">Yaw</div><div class="v mono" id="yaw-val">0.0</div></div>
       </div>
     </div>
 
     <div>
-      <div class="section-label">Gyro (°/s)</div>
-      <div class="grid-3">
-        <div class="metric"><div class="k">X</div><div class="v" id="gx-val">0.0</div></div>
-        <div class="metric"><div class="k">Y</div><div class="v" id="gy-val">0.0</div></div>
-        <div class="metric"><div class="k">Z</div><div class="v" id="gz-val">0.0</div></div>
+      <div class="grp-label">Gyro (°/s)</div>
+      <div class="tri-row">
+        <div class="stat-cell"><div class="k">X</div><div class="v mono" id="gx-val">0.0</div></div>
+        <div class="stat-cell"><div class="k">Y</div><div class="v mono" id="gy-val">0.0</div></div>
+        <div class="stat-cell"><div class="k">Z</div><div class="v mono" id="gz-val">0.0</div></div>
       </div>
     </div>
 
     <div>
-      <div class="section-label">Kalibrierung (0-3)</div>
-      <div class="grid-4">
-        <div class="metric"><div class="k">SYS</div><div class="v cal-0" id="cal-sys">0</div></div>
-        <div class="metric"><div class="k">G</div><div class="v cal-0" id="cal-g">0</div></div>
-        <div class="metric"><div class="k">A</div><div class="v cal-0" id="cal-a">0</div></div>
-        <div class="metric"><div class="k">M</div><div class="v cal-0" id="cal-m">0</div></div>
+      <div class="grp-label">Sensor-Kalibrierung</div>
+      <div class="calib-row">
+        <div class="calib-cell">
+          <div class="calib-head"><span>SYS</span><span class="mono" id="cal-sys">0</span></div>
+          <div class="calib-bars" id="bar-sys" data-lvl="0"><span></span><span></span><span></span></div>
+        </div>
+        <div class="calib-cell">
+          <div class="calib-head"><span>G</span><span class="mono" id="cal-g">0</span></div>
+          <div class="calib-bars" id="bar-g" data-lvl="0"><span></span><span></span><span></span></div>
+        </div>
+        <div class="calib-cell">
+          <div class="calib-head"><span>A</span><span class="mono" id="cal-a">0</span></div>
+          <div class="calib-bars" id="bar-a" data-lvl="0"><span></span><span></span><span></span></div>
+        </div>
+        <div class="calib-cell">
+          <div class="calib-head"><span>M</span><span class="mono" id="cal-m">0</span></div>
+          <div class="calib-bars" id="bar-m" data-lvl="0"><span></span><span></span><span></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <nav id="dock">
+    <button id="btn-tare" class="subtle-border" type="button">Zero / Tare</button>
+    <div class="seg">
+      <button id="btn-imu" class="mode-active" type="button">IMU</button>
+      <button id="btn-ndof" type="button">NDOF</button>
+    </div>
+    <span class="dock-sep"></span>
+    <button id="btn-beep" type="button">Buzzer</button>
+    <button id="btn-ledseq" type="button">LED-Test</button>
+    <button id="btn-wifi" type="button">WLAN AP</button>
+    <span class="dock-sep"></span>
+    <button id="btn-lift" class="active" type="button">Baro-Lift</button>
+    <button id="btn-drawer" type="button">Inspektor</button>
+  </nav>
+
+  <aside id="drawer">
+    <div class="d-head">
+      <span class="d-title">Board-Inspektor</span>
+      <button id="btn-drawer-close" type="button" style="padding:2px 6px;color:var(--muted);">×</button>
+    </div>
+
+    <div class="d-section">
+      <div class="d-section-title">
+        <span>Status-LEDs</span>
+        <span style="display:flex;gap:6px;">
+          <button id="btn-leds-on" type="button" style="padding:2px 6px;font-size:11px;color:var(--muted);">Alle an</button>
+          <button id="btn-leds-off" type="button" style="padding:2px 6px;font-size:11px;color:var(--muted);">Aus</button>
+        </span>
+      </div>
+      <div class="led-list" id="led-list"></div>
+    </div>
+
+    <div class="d-section">
+      <div class="d-section-title"><span>Barometer & Leistung</span></div>
+      <div class="kv-list">
+        <div class="kv-row"><span class="k">Druck</span><span class="mono" id="d-press">—</span></div>
+        <div class="kv-row"><span class="k">Relative Höhe</span><span class="mono" id="d-alt">—</span></div>
+        <div class="kv-row"><span class="k">Temperatur</span><span class="mono" id="d-temp">—</span></div>
+        <div class="kv-row"><span class="k">Akku</span><span class="mono" id="d-batt">—</span></div>
+        <div class="kv-row"><span class="k">Strom / Leistung</span><span class="mono" id="d-curr">—</span></div>
       </div>
     </div>
 
-    <div>
-      <div class="section-label">Modus</div>
-      <div class="btn-row">
-        <button id="btn-imu" type="button">IMU ohne Mag</button>
-        <button id="btn-ndof" type="button">NDOF mit Mag</button>
+    <div class="d-section">
+      <div class="d-section-title"><span>GPS (NEO-8M)</span></div>
+      <div class="kv-list">
+        <div class="kv-row"><span class="k">UART / Fix</span><span class="mono" id="d-gps-fix">—</span></div>
+        <div class="kv-row"><span class="k">Satelliten</span><span class="mono" id="d-gps-sats">—</span></div>
+        <div class="kv-row"><span class="k">Position</span><span class="mono" id="d-gps-pos">—</span></div>
       </div>
     </div>
 
-    <button id="btn-tare" class="primary" type="button">Zero / Tare</button>
+    <div class="d-section">
+      <div class="d-section-title"><span>Motor-Prüfstand (Stage 2)</span><span style="font-size:10.5px;">Gesperrt</span></div>
+      <div class="motor-grid">
+        <div class="motor-slot">M1<div class="mono" id="m1-val">—</div></div>
+        <div class="motor-slot">M2<div class="mono" id="m2-val">—</div></div>
+        <div class="motor-slot">M3<div class="mono" id="m3-val">—</div></div>
+        <div class="motor-slot">M4<div class="mono" id="m4-val">—</div></div>
+      </div>
+    </div>
+
+    <div id="ack-line" class="mono">Bereit</div>
   </aside>
 
   <script type="module">
@@ -221,12 +535,30 @@
 
     const wrap = document.getElementById('canvas-wrap');
     const loaderEl = document.getElementById('loader');
+    const calloutLine = document.getElementById('callout-line');
+    const calloutDot = document.getElementById('callout-dot');
+    const calloutCard = document.getElementById('callout-card');
+    const calloutTitle = document.getElementById('callout-title');
+    const calloutSub = document.getElementById('callout-sub');
+    const altTag = document.getElementById('alt-tag');
+
+    // Physical LED mapping from HARDWARE_V3.md
+    const LED_META = [
+      { bit: 0, ref: 'D13', name: 'Heartbeat', color: '#22c55e', hex: 0x22c55e },
+      { bit: 1, ref: 'D12', name: 'Armed', color: '#22c55e', hex: 0x22c55e },
+      { bit: 2, ref: 'D11', name: 'Error', color: '#ef4444', hex: 0xef4444 },
+      { bit: 3, ref: 'D10', name: 'GPS', color: '#38bdf8', hex: 0x38bdf8 },
+      { bit: 4, ref: 'D9',  name: 'Akku', color: '#f59e0b', hex: 0xf59e0b },
+      { bit: 5, ref: 'D8',  name: 'Signal', color: '#22c55e', hex: 0x22c55e },
+      { bit: 6, ref: 'D19', name: 'Video', color: '#e2e8f0', hex: 0xe2e8f0 },
+    ];
+    const LED_BY_REF = new Map(LED_META.map((l) => [l.ref, l]));
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0e1116);
+    scene.background = new THREE.Color(0x0c0f13);
 
-    const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.05, 100);
-    camera.position.set(2.35, 1.95, 2.55);
+    const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.05, 100);
+    camera.position.set(2.45, 2.0, 2.65);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -236,28 +568,89 @@
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.target.set(0, 0, 0);
+    controls.target.set(0, 0.1, 0);
 
-    // Studio lighting
-    scene.add(new THREE.HemisphereLight(0xe2e8f0, 0x1e293b, 1.15));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
+    // Matte studio lighting
+    scene.add(new THREE.HemisphereLight(0xe2e8f0, 0x1a202c, 1.15));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.45);
     keyLight.position.set(3.5, 5.5, 4.0);
     scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.75);
+    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.65);
     fillLight.position.set(-3.5, -3.0, -3.5);
     scene.add(fillLight);
 
-    // Reference grid and World XYZ axes (R=X, G=Y horizontal, B=Z up)
-    const grid = new THREE.GridHelper(5, 10, 0x2a3240, 0x1a202a);
-    grid.position.y = -0.65;
+    const BENCH_Y = -0.65;
+    const grid = new THREE.GridHelper(5.2, 16, 0x27303d, 0x161b23);
+    grid.position.y = BENCH_Y;
     scene.add(grid);
 
     const worldAxes = new THREE.AxesHelper(1.55);
     worldAxes.rotation.x = -Math.PI / 2;
+    worldAxes.position.y = BENCH_Y + 0.002;
     scene.add(worldAxes);
+
+    // Bench-floor projected attitude reticle + vertical baro plumb-line
+    const floorReticle = new THREE.Group();
+    floorReticle.position.y = BENCH_Y + 0.004;
+    const reticleRing = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(
+        Array.from({ length: 48 }, (_, i) => {
+          const a = (i / 48) * Math.PI * 2;
+          return new THREE.Vector3(Math.cos(a) * 0.72, 0, Math.sin(a) * 0.72);
+        })
+      ),
+      new THREE.LineBasicMaterial({ color: 0x3b4656, transparent: true, opacity: 0.55 })
+    );
+    const headingTick = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, -0.58),
+        new THREE.Vector3(0, 0, -0.82),
+      ]),
+      new THREE.LineBasicMaterial({ color: 0xe86a2c, transparent: true, opacity: 0.75 })
+    );
+    const shadowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.55, 2.2),
+      new THREE.MeshBasicMaterial({ color: 0x050709, transparent: true, opacity: 0.42, depthWrite: false })
+    );
+    shadowPlane.rotation.x = -Math.PI / 2;
+    floorReticle.add(reticleRing, headingTick, shadowPlane);
+    scene.add(floorReticle);
+
+    const plumbGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, BENCH_Y + 0.004, 0),
+      new THREE.Vector3(0, 0, 0),
+    ]);
+    const plumbLine = new THREE.Line(
+      plumbGeo,
+      new THREE.LineDashedMaterial({ color: 0x64748b, dashSize: 0.04, gapSize: 0.03, transparent: true, opacity: 0.65 })
+    );
+    scene.add(plumbLine);
 
     const boardPivot = new THREE.Group();
     scene.add(boardPivot);
+
+    // Interactive scene handles
+    const interactiveTargets = [];
+    const ledMaterials = new Map();
+    let antennaMat = null;
+    const activeRipples = [];
+    let buzzerWorldAnchor = null;
+
+    function spawnBuzzerRipple() {
+      if (!buzzerWorldAnchor) return;
+      const ringGeo = new THREE.RingGeometry(0.05, 0.065, 32);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: 0xe86a2c,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(ringGeo, ringMat);
+      mesh.rotation.x = -Math.PI / 2;
+      buzzerWorldAnchor.add(mesh);
+      activeRipples.push({ mesh, mat: ringMat, age: 0, maxAge: 0.65 });
+    }
 
     function createFaceTexture(board, tracks, pads, vias, silk, isBottom) {
       const pxPerMm = 24;
@@ -271,11 +664,9 @@
       const toX = (x) => (x + board.width * 0.5) * pxPerMm;
       const toY = (y) => (y + board.height * 0.5) * pxPerMm;
 
-      // Matte dark charcoal-emerald soldermask base
       ctx.fillStyle = '#12211c';
       ctx.fillRect(0, 0, cw, ch);
 
-      // Copper traces visible under soldermask
       ctx.strokeStyle = '#1b382f';
       ctx.lineCap = 'round';
       for (const [x1, y1, x2, y2, w] of tracks) {
@@ -286,7 +677,6 @@
         ctx.stroke();
       }
 
-      // Vias
       for (const [vx, vy, vd] of vias) {
         ctx.fillStyle = '#c8a85c';
         ctx.beginPath();
@@ -298,7 +688,6 @@
         ctx.fill();
       }
 
-      // ENIG gold pads
       ctx.fillStyle = '#d4af5a';
       for (const [px, py, pw, ph, pang, pshape] of pads) {
         ctx.save();
@@ -316,7 +705,6 @@
         ctx.restore();
       }
 
-      // Silkscreen graphics & labels
       ctx.strokeStyle = 'rgba(235, 240, 245, 0.86)';
       ctx.fillStyle = 'rgba(235, 240, 245, 0.9)';
       for (const [x1, y1, x2, y2, w] of silk.lines) {
@@ -376,6 +764,24 @@
       geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     }
 
+    function componentInfo(c) {
+      const led = LED_BY_REF.get(c.ref);
+      if (led) return { title: `${c.ref} · ${led.name}`, kind: 'led', bit: led.bit, clickable: true };
+      const map = {
+        U6: { title: 'U6 · ESP32-S3-MINI-1', kind: 'esp32', clickable: true },
+        U5: { title: 'U5 · BNO055 IMU', kind: 'bno055', clickable: false },
+        U7: { title: 'U7 · DPS368 Barometer', kind: 'dps368', clickable: false },
+        BZ1: { title: 'BZ1 · Piezo-Buzzer', kind: 'buzzer', clickable: true },
+        J1: { title: 'J1 · XT60 Akku-Eingang', kind: 'xt60', clickable: false },
+        J3: { title: 'J3 · MicroSD (Erratum)', kind: 'usd', clickable: false },
+        GPS: { title: 'GPS · NEO-8M UART', kind: 'gps', clickable: false },
+        'USB-C': { title: 'USB-C · Serial / JTAG', kind: 'usbc', clickable: false },
+      };
+      if (map[c.ref]) return map[c.ref];
+      if (c.ref.startsWith('Motor')) return { title: `${c.ref} · ESC PWM`, kind: 'motor', clickable: false };
+      return null;
+    }
+
     function buildComponentMesh(c, halfT, mats) {
       const side = c.layer === 'B.Cu' ? -1 : 1;
       const group = new THREE.Group();
@@ -396,36 +802,48 @@
       };
 
       const { cx, cy, w, h, kind } = c;
+      let hitMesh = null;
+
       if (kind === 'esp32') {
         addBox(cx, 0.45, cy, w, 0.9, h, mats.pcbBlack);
-        addBox(cx, 1.65, cy + 2.0, w - 0.8, 1.5, h - 4.4, mats.steel);
-        addBox(cx, 0.96, cy - 5.2, 10.5, 0.12, 2.8, mats.gold);
+        hitMesh = addBox(cx, 1.65, cy + 2.0, w - 0.8, 1.5, h - 4.4, mats.steel);
+        antennaMat = new THREE.MeshStandardMaterial({
+          color: 0xd9b355,
+          roughness: 0.25,
+          metalness: 0.9,
+          emissive: new THREE.Color(0xe86a2c),
+          emissiveIntensity: 0,
+        });
+        addBox(cx, 0.96, cy - 5.2, 10.5, 0.12, 2.8, antennaMat);
       } else if (kind === 'xt60') {
-        addBox(cx, 6.2, cy, w, 12.4, h, mats.yellow);
+        hitMesh = addBox(cx, 6.2, cy, w, 12.4, h, mats.yellow);
         addBox(cx, 12.42, cy, w - 2.0, 0.2, h - 2.0, mats.darkMetal);
         addCyl(cx - 3.6, 7.5, cy, 1.7, 1.7, 9.8, mats.gold, 14);
         addCyl(cx + 3.6, 7.5, cy, 1.7, 1.7, 9.8, mats.gold, 14);
       } else if (kind === 'buzzer') {
         const r = Math.min(w, h) * 0.5;
-        addCyl(cx, 3.25, cy, r, r, 6.5, mats.icBlack, 28);
+        hitMesh = addCyl(cx, 3.25, cy, r, r, 6.5, mats.icBlack, 28);
         addCyl(cx, 6.52, cy, 1.2, 1.2, 0.08, mats.darkMetal, 16);
+        buzzerWorldAnchor = new THREE.Group();
+        buzzerWorldAnchor.position.set(cx, side * 6.56, cy);
+        group.add(buzzerWorldAnchor);
       } else if (kind === 'usbc') {
-        addBox(cx, 1.65, cy, w, 3.2, h, mats.steel);
+        hitMesh = addBox(cx, 1.65, cy, w, 3.2, h, mats.steel);
         addBox(cx, 1.65, cy + 0.1, w - 1.2, 2.1, h - 0.6, mats.darkMetal);
       } else if (kind === 'usd') {
-        addBox(cx, 0.92, cy, w, 1.85, h, mats.steel);
+        hitMesh = addBox(cx, 0.92, cy, w, 1.85, h, mats.steel);
       } else if (kind === 'bno055') {
-        addBox(cx, 0.52, cy, w, 1.04, h, mats.icBlack);
+        hitMesh = addBox(cx, 0.52, cy, w, 1.04, h, mats.icBlack);
         addCyl(cx - w * 0.35, 1.06, cy + h * 0.3, 0.25, 0.25, 0.05, mats.white, 10);
       } else if (kind === 'dps368') {
-        addBox(cx, 0.45, cy, w, 0.9, h, mats.steel);
+        hitMesh = addBox(cx, 0.45, cy, w, 0.9, h, mats.steel);
         addCyl(cx, 0.92, cy, 0.22, 0.22, 0.05, mats.darkMetal, 10);
       } else if (kind === 'button') {
         addBox(cx, 0.45, cy, 5.1, 0.9, 5.1, mats.white);
         addCyl(cx, 1.2, cy, 1.35, 1.35, 0.8, mats.icBlack, 16);
       } else if (kind === 'header') {
         const pins = Math.max(1, Math.round(h / 2.54));
-        addBox(cx, 1.25, cy, 2.54, 2.5, pins * 2.54, mats.icBlack);
+        hitMesh = addBox(cx, 1.25, cy, 2.54, 2.5, pins * 2.54, mats.icBlack);
         for (let i = 0; i < pins; i++) {
           addBox(0, 4.25, i * 2.54, 0.64, 8.5, 0.64, mats.gold);
         }
@@ -436,8 +854,20 @@
       } else if (kind === 'to92') {
         addCyl(cx + 1.27, 3.0, cy, 2.2, 2.2, 4.5, mats.icBlack, 14);
       } else if (kind === 'led') {
+        const ledMeta = LED_BY_REF.get(c.ref);
+        const ledColor = ledMeta ? ledMeta.hex : 0x22c55e;
+        const lensMat = new THREE.MeshStandardMaterial({
+          color: 0x334155,
+          roughness: 0.25,
+          metalness: 0.1,
+          emissive: new THREE.Color(ledColor),
+          emissiveIntensity: 0,
+        });
         addBox(cx, 0.32, cy, w, 0.64, h, mats.white);
-        addBox(cx, 0.72, cy, w * 0.55, 0.28, h * 0.78, mats.ledGreen);
+        hitMesh = addBox(cx, 0.72, cy, w * 0.62, 0.34, h * 0.85, lensMat);
+        if (ledMeta) {
+          ledMaterials.set(ledMeta.bit, { mat: lensMat, hex: ledColor });
+        }
       } else if (kind === 'fuse') {
         addBox(cx, 0.45, cy, w * 0.78, 0.9, h, mats.fuseGreen);
         addBox(cx - w * 0.41, 0.45, cy, w * 0.18, 0.92, h * 0.98, mats.steel);
@@ -452,6 +882,12 @@
         addBox(cx + w * 0.4, 0.42, cy, w * 0.2, 0.86, h * 0.98, mats.steel);
       } else {
         addBox(cx, 0.5, cy, w, 1.0, h, mats.icBlack);
+      }
+
+      const info = componentInfo(c);
+      if (hitMesh && info) {
+        hitMesh.userData.info = info;
+        interactiveTargets.push(hitMesh);
       }
       return group;
     }
@@ -498,7 +934,6 @@
         coreMesh.rotation.x = -Math.PI / 2;
         pcbGroup.add(coreMesh);
 
-        // Top & bottom copper + silkscreen overlays
         const topGeo = new THREE.ShapeGeometry(shape, 16);
         normalizeShapeUVs(topGeo, board.width, board.height);
         const topTex = createFaceTexture(board, data.tracks_f, data.pads_f, data.vias, data.silk_f, false);
@@ -528,7 +963,6 @@
           capTan: new THREE.MeshStandardMaterial({ color: 0xb68a52, roughness: 0.42, metalness: 0.1 }),
           capBlue: new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.35, metalness: 0.2 }),
           fuseGreen: new THREE.MeshStandardMaterial({ color: 0x2f7a4d, roughness: 0.45, metalness: 0.1 }),
-          ledGreen: new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.25, metalness: 0.1, transparent: true, opacity: 0.85 }),
           steel: new THREE.MeshStandardMaterial({ color: 0xc2c9d2, roughness: 0.28, metalness: 0.85 }),
           darkMetal: new THREE.MeshStandardMaterial({ color: 0x121418, roughness: 0.5, metalness: 0.4 }),
           gold: new THREE.MeshStandardMaterial({ color: 0xd9b355, roughness: 0.25, metalness: 0.9 }),
@@ -553,9 +987,24 @@
     }
     loadBoardV3();
 
-    // Quaternion state (Three.js coordinates)
-    // U5 (BNO055) sits on B.Cu with Sensor +X -> -X_pcb (USB-C), +Y -> +Y_pcb (ESP32), +Z -> -Z_pcb (Down)
-    // Verified directly from live board tilt/yaw mapping: R_pcb_to_raw = diag(-1, -1, 1) -> 180 deg around Z_three
+    // Live hardware state
+    const hwState = {
+      imuMode: 'IMU',
+      ledMask: 0,
+      wifiOn: false,
+      baroLiftEnabled: true,
+      baroRefPa: null,
+      lastPressurePa: null,
+      baroRelM: 0,
+      tempC: null,
+      battV: null,
+      currA: null,
+      gps: null,
+      targetLiftY: 0,
+      displayLiftY: 0,
+    };
+
+    // Quaternion state (verified V3 BNO055 B.Cu mount)
     const qMountInv = new THREE.Quaternion(0, 0, 1, 0);
     const rawQuat = new THREE.Quaternion();
     const pcbQuat = new THREE.Quaternion();
@@ -565,7 +1014,6 @@
     const gyroSmooth = { x: 0, y: 0, z: 0, init: false };
 
     function updateTargetFromRaw() {
-      // Left-multiply tareInvQuat after mount correction so tilts follow board axes at any yaw
       targetQuat.copy(tareInvQuat).multiply(pcbQuat).normalize();
     }
 
@@ -589,29 +1037,92 @@
       return { roll, pitch, yaw };
     }
 
-    // HUD bindings
+    // HUD & drawer bindings
     const statusDot = document.getElementById('status-dot');
     const statusText = document.getElementById('status-text');
     const overrunVal = document.getElementById('overrun-val');
+    const stripBatt = document.getElementById('strip-batt');
+    const stripBaro = document.getElementById('strip-baro');
+    const stripGps = document.getElementById('strip-gps');
+
     const rollVal = document.getElementById('roll-val');
     const pitchVal = document.getElementById('pitch-val');
     const yawVal = document.getElementById('yaw-val');
     const gxVal = document.getElementById('gx-val');
     const gyVal = document.getElementById('gy-val');
     const gzVal = document.getElementById('gz-val');
+
     const calEls = {
-      sys: document.getElementById('cal-sys'),
-      g: document.getElementById('cal-g'),
-      a: document.getElementById('cal-a'),
-      m: document.getElementById('cal-m'),
+      sys: [document.getElementById('cal-sys'), document.getElementById('bar-sys')],
+      g: [document.getElementById('cal-g'), document.getElementById('bar-g')],
+      a: [document.getElementById('cal-a'), document.getElementById('bar-a')],
+      m: [document.getElementById('cal-m'), document.getElementById('bar-m')],
     };
+
+    const btnTare = document.getElementById('btn-tare');
     const btnImu = document.getElementById('btn-imu');
     const btnNdof = document.getElementById('btn-ndof');
-    const btnTare = document.getElementById('btn-tare');
+    const btnBeep = document.getElementById('btn-beep');
+    const btnLedSeq = document.getElementById('btn-ledseq');
+    const btnWifi = document.getElementById('btn-wifi');
+    const btnLift = document.getElementById('btn-lift');
+    const btnDrawer = document.getElementById('btn-drawer');
+    const drawerEl = document.getElementById('drawer');
+    const btnDrawerClose = document.getElementById('btn-drawer-close');
+    const ackLine = document.getElementById('ack-line');
 
-    function setCalibCell(el, val) {
-      el.textContent = String(val);
-      el.className = `v cal-${val}`;
+    const dPress = document.getElementById('d-press');
+    const dAlt = document.getElementById('d-alt');
+    const dTemp = document.getElementById('d-temp');
+    const dBatt = document.getElementById('d-batt');
+    const dCurr = document.getElementById('d-curr');
+    const dGpsFix = document.getElementById('d-gps-fix');
+    const dGpsSats = document.getElementById('d-gps-sats');
+    const dGpsPos = document.getElementById('d-gps-pos');
+    const mEls = [
+      document.getElementById('m1-val'),
+      document.getElementById('m2-val'),
+      document.getElementById('m3-val'),
+      document.getElementById('m4-val'),
+    ];
+
+    // Build Inspector LED toggles
+    const ledListEl = document.getElementById('led-list');
+    const ledButtons = new Map();
+    for (const l of LED_META) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'led-btn';
+      btn.innerHTML = `<span class="led-pip"></span><span>${l.ref} · ${l.name}</span>`;
+      btn.addEventListener('click', () => {
+        const isOn = Boolean(hwState.ledMask & (1 << l.bit));
+        sendCmd({ cmd: '!LED', idx: l.bit, val: isOn ? 0 : 1 });
+      });
+      ledListEl.appendChild(btn);
+      ledButtons.set(l.bit, { btn, pip: btn.querySelector('.led-pip'), color: l.color });
+    }
+
+    function applyLedMask(mask) {
+      hwState.ledMask = mask;
+      for (const l of LED_META) {
+        const on = Boolean(mask & (1 << l.bit));
+        const meshEntry = ledMaterials.get(l.bit);
+        if (meshEntry) {
+          meshEntry.mat.emissiveIntensity = on ? 2.1 : 0;
+          meshEntry.mat.color.setHex(on ? meshEntry.hex : 0x334155);
+        }
+        const uiEntry = ledButtons.get(l.bit);
+        if (uiEntry) {
+          uiEntry.btn.classList.toggle('on', on);
+          uiEntry.pip.style.background = on ? uiEntry.color : 'rgba(255,255,255,0.14)';
+        }
+      }
+    }
+
+    function setCalib(key, val) {
+      const [txt, bar] = calEls[key];
+      txt.textContent = String(val);
+      bar.dataset.lvl = String(val);
     }
 
     function setStatus(kind, label) {
@@ -619,25 +1130,134 @@
       statusText.textContent = label;
     }
 
-    async function sendCmd(cmd) {
+    async function sendCmd(body) {
       try {
-        await fetch('/cmd', {
+        const res = await fetch('/cmd', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cmd }),
+          body: JSON.stringify(body),
         });
+        const data = await res.json();
+        if (data.detail) {
+          ackLine.textContent = `> ${data.detail}`;
+        }
       } catch {
-        // SSE status handles connection state
+        // SSE status tracks connection
       }
     }
 
-    btnImu.addEventListener('click', () => sendCmd('i'));
-    btnNdof.addEventListener('click', () => sendCmd('n'));
+    btnImu.addEventListener('click', () => sendCmd({ cmd: 'i' }));
+    btnNdof.addEventListener('click', () => sendCmd({ cmd: 'n' }));
+    btnBeep.addEventListener('click', () => {
+      spawnBuzzerRipple();
+      sendCmd({ cmd: '!BEEP', ms: 150 });
+    });
+    btnLedSeq.addEventListener('click', () => sendCmd({ cmd: '!LEDSEQ' }));
+    btnWifi.addEventListener('click', () => sendCmd({ cmd: '!WIFI', val: hwState.wifiOn ? 0 : 1 }));
+    document.getElementById('btn-leds-on').addEventListener('click', () => sendCmd({ cmd: '!LED', idx: 'ALL', val: 1 }));
+    document.getElementById('btn-leds-off').addEventListener('click', () => sendCmd({ cmd: '!LED', idx: 'ALL', val: 0 }));
+
+    btnLift.addEventListener('click', () => {
+      hwState.baroLiftEnabled = !hwState.baroLiftEnabled;
+      btnLift.classList.toggle('active', hwState.baroLiftEnabled);
+      if (!hwState.baroLiftEnabled) {
+        hwState.targetLiftY = 0;
+      }
+    });
+
+    btnDrawer.addEventListener('click', () => {
+      const open = drawerEl.classList.toggle('open');
+      btnDrawer.classList.toggle('active', open);
+    });
+    btnDrawerClose.addEventListener('click', () => {
+      drawerEl.classList.remove('open');
+      btnDrawer.classList.remove('active');
+    });
+
     btnTare.addEventListener('click', () => {
       tareInvQuat.copy(pcbQuat).invert();
       updateTargetFromRaw();
+      if (hwState.lastPressurePa !== null) {
+        hwState.baroRefPa = hwState.lastPressurePa;
+        hwState.baroRelM = 0;
+        hwState.targetLiftY = 0;
+      }
     });
 
+    // Raycasting for direct 3D component hover & click
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let hoveredTarget = null;
+    let downPos = null;
+
+    function updatePointer(ev) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    }
+
+    function liveCalloutSub(info) {
+      if (info.kind === 'led') {
+        const on = Boolean(hwState.ledMask & (1 << info.bit));
+        return `${on ? 'AN' : 'AUS'} · Klick zum Umschalten`;
+      }
+      if (info.kind === 'buzzer') return 'Klick für Test-Beep';
+      if (info.kind === 'esp32') return `WLAN AP ${hwState.wifiOn ? 'AN (192.168.4.1)' : 'AUS'} · Klick zum Umschalten`;
+      if (info.kind === 'bno055') return `${hwState.imuMode} · Roll ${rollVal.textContent}° Pitch ${pitchVal.textContent}°`;
+      if (info.kind === 'dps368') {
+        return hwState.lastPressurePa !== null
+          ? `${(hwState.baroRelM * 100 >= 0 ? '+' : '') + (hwState.baroRelM * 100).toFixed(0)} cm · ${hwState.tempC?.toFixed(1) ?? '—'} °C`
+          : 'Wartet auf ENV-Telemetrie';
+      }
+      if (info.kind === 'xt60') {
+        return hwState.battV !== null ? `${hwState.battV.toFixed(2)} V · ${hwState.currA?.toFixed(2) ?? '—'} A` : '4S LiPo Eingang';
+      }
+      if (info.kind === 'gps') {
+        return hwState.gps ? `${hwState.gps.fix_type >= 2 ? hwState.gps.fix_type + 'D-Fix' : 'Kein Fix'} · ${hwState.gps.sats} Sat` : 'Wartet auf GPS-Telemetrie';
+      }
+      if (info.kind === 'usd') return 'Leer lassen (V3 Erratum: Pin 6 auf +3V3)';
+      if (info.kind === 'usbc') return 'Native USB-Serial/JTAG';
+      if (info.kind === 'motor') return 'Stage 2 PWM-Ausgang (gesperrt)';
+      return '';
+    }
+
+    renderer.domElement.addEventListener('pointerdown', (ev) => {
+      downPos = { x: ev.clientX, y: ev.clientY };
+    });
+
+    renderer.domElement.addEventListener('pointermove', (ev) => {
+      updatePointer(ev);
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(interactiveTargets, false);
+      hoveredTarget = hits.length > 0 ? hits[0].object : null;
+      const info = hoveredTarget?.userData?.info;
+      renderer.domElement.style.cursor = info?.clickable ? 'pointer' : 'default';
+    });
+
+    renderer.domElement.addEventListener('pointerup', (ev) => {
+      if (!downPos) return;
+      const dist = Math.hypot(ev.clientX - downPos.x, ev.clientY - downPos.y);
+      downPos = null;
+      if (dist > 5) return; // Dragged camera
+
+      updatePointer(ev);
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(interactiveTargets, false);
+      if (hits.length === 0) return;
+      const info = hits[0].object.userData?.info;
+      if (!info) return;
+      if (info.kind === 'led') {
+        const isOn = Boolean(hwState.ledMask & (1 << info.bit));
+        sendCmd({ cmd: '!LED', idx: info.bit, val: isOn ? 0 : 1 });
+      } else if (info.kind === 'buzzer') {
+        spawnBuzzerRipple();
+        sendCmd({ cmd: '!BEEP', ms: 150 });
+      } else if (info.kind === 'esp32') {
+        sendCmd({ cmd: '!WIFI', val: hwState.wifiOn ? 0 : 1 });
+      }
+    });
+
+    // SSE Telemetry Stream
     const es = new EventSource('/events');
     es.onopen = () => {
       if (!boardLoaded) loadBoardV3();
@@ -646,47 +1266,94 @@
       const d = JSON.parse(ev.data);
       setStatus(d.mock ? 'mock' : 'live', d.mock ? 'Mock' : 'Live');
 
-      rawQuat.set(d.qx, d.qz, -d.qy, d.qw).normalize();
-      if (d.mock) {
-        pcbQuat.copy(rawQuat);
-      } else {
-        pcbQuat.copy(rawQuat).multiply(qMountInv).normalize();
+      const msgType = d.type || 'imu';
+      if (msgType === 'imu') {
+        rawQuat.set(d.qx, d.qz, -d.qy, d.qw).normalize();
+        if (d.mock) {
+          pcbQuat.copy(rawQuat);
+        } else {
+          pcbQuat.copy(rawQuat).multiply(qMountInv).normalize();
+        }
+        updateTargetFromRaw();
+
+        const e = quatToZupEulerDeg(targetQuat);
+        rollVal.textContent = fmtDeg(e.roll);
+        pitchVal.textContent = fmtDeg(e.pitch);
+        yawVal.textContent = fmtDeg(e.yaw);
+
+        const gx = Number(d.gx);
+        const gy = Number(d.gy);
+        const gz = Number(d.gz);
+        if (!gyroSmooth.init) {
+          gyroSmooth.x = gx;
+          gyroSmooth.y = gy;
+          gyroSmooth.z = gz;
+          gyroSmooth.init = true;
+        } else {
+          gyroSmooth.x += 0.35 * (gx - gyroSmooth.x);
+          gyroSmooth.y += 0.35 * (gy - gyroSmooth.y);
+          gyroSmooth.z += 0.35 * (gz - gyroSmooth.z);
+        }
+        gxVal.textContent = fmtGyro(gyroSmooth.x);
+        gyVal.textContent = fmtGyro(gyroSmooth.y);
+        gzVal.textContent = fmtGyro(gyroSmooth.z);
+
+        overrunVal.textContent = String(d.err_0x07 ?? 0);
+        if (d.calib) {
+          setCalib('sys', d.calib.sys ?? 0);
+          setCalib('g', d.calib.g ?? 0);
+          setCalib('a', d.calib.a ?? 0);
+          setCalib('m', d.calib.m ?? 0);
+        }
+
+        const mode = String(d.mode || '').toUpperCase();
+        hwState.imuMode = mode === 'NDOF' ? 'NDOF' : 'IMU';
+        btnImu.classList.toggle('mode-active', hwState.imuMode !== 'NDOF');
+        btnNdof.classList.toggle('mode-active', hwState.imuMode === 'NDOF');
+      } else if (msgType === 'env') {
+        hwState.lastPressurePa = d.pressure_pa;
+        if (hwState.baroRefPa === null) {
+          hwState.baroRefPa = d.pressure_pa;
+        }
+        // Hypsometric approximation near sea level (~8.43 m / hPa)
+        const relM = (hwState.baroRefPa - d.pressure_pa) * 0.0843;
+        hwState.baroRelM = relM;
+        hwState.tempC = d.temp_c;
+        hwState.battV = d.batt_v;
+        hwState.currA = d.curr_a;
+        hwState.wifiOn = Boolean(d.wifi_on);
+
+        btnWifi.classList.toggle('active', hwState.wifiOn);
+        applyLedMask(d.led_mask ?? 0);
+
+        if (hwState.baroLiftEnabled) {
+          hwState.targetLiftY = Math.max(-0.35, Math.min(1.4, relM * 1.15));
+        }
+
+        const cm = Math.round(relM * 100);
+        const cmStr = `${cm >= 0 ? '+' : ''}${cm} cm`;
+        stripBaro.textContent = `${cmStr} · ${d.temp_c.toFixed(1)} °C`;
+        stripBatt.textContent = `${d.batt_v.toFixed(2)} V · ${d.curr_a.toFixed(2)} A`;
+
+        dPress.textContent = `${(d.pressure_pa / 100).toFixed(2)} hPa`;
+        dAlt.textContent = cmStr;
+        dTemp.textContent = `${d.temp_c.toFixed(1)} °C`;
+        dBatt.textContent = `${d.batt_v.toFixed(2)} V`;
+        dCurr.textContent = `${d.curr_a.toFixed(2)} A · ${(d.batt_v * d.curr_a).toFixed(1)} W`;
+      } else if (msgType === 'gps') {
+        hwState.gps = d;
+        const fixLabel = d.fix_type >= 3 ? '3D' : d.fix_type === 2 ? '2D' : (d.uart_alive ? 'NMEA' : 'Aus');
+        stripGps.textContent = `${fixLabel} · ${d.sats} Sat`;
+        dGpsFix.textContent = `${d.uart_alive ? 'OK' : 'Tot'} · ${fixLabel}`;
+        dGpsSats.textContent = String(d.sats);
+        dGpsPos.textContent = d.fix_type >= 2 ? `${d.lat.toFixed(4)}, ${d.lon.toFixed(4)}` : 'Kein Fix';
+      } else if (msgType === 'mot' && Array.isArray(d.motors)) {
+        d.motors.forEach((v, i) => {
+          if (mEls[i]) mEls[i].textContent = v > 0 ? `${v}` : '—';
+        });
+      } else if (msgType === 'ack') {
+        ackLine.textContent = d.msg;
       }
-      updateTargetFromRaw();
-
-      const e = quatToZupEulerDeg(targetQuat);
-      rollVal.textContent = fmtDeg(e.roll);
-      pitchVal.textContent = fmtDeg(e.pitch);
-      yawVal.textContent = fmtDeg(e.yaw);
-
-      const gx = Number(d.gx);
-      const gy = Number(d.gy);
-      const gz = Number(d.gz);
-      if (!gyroSmooth.init) {
-        gyroSmooth.x = gx;
-        gyroSmooth.y = gy;
-        gyroSmooth.z = gz;
-        gyroSmooth.init = true;
-      } else {
-        gyroSmooth.x += 0.35 * (gx - gyroSmooth.x);
-        gyroSmooth.y += 0.35 * (gy - gyroSmooth.y);
-        gyroSmooth.z += 0.35 * (gz - gyroSmooth.z);
-      }
-      gxVal.textContent = fmtGyro(gyroSmooth.x);
-      gyVal.textContent = fmtGyro(gyroSmooth.y);
-      gzVal.textContent = fmtGyro(gyroSmooth.z);
-
-      overrunVal.textContent = String(d.err_0x07 ?? 0);
-      if (d.calib) {
-        setCalibCell(calEls.sys, d.calib.sys ?? 0);
-        setCalibCell(calEls.g, d.calib.g ?? 0);
-        setCalibCell(calEls.a, d.calib.a ?? 0);
-        setCalibCell(calEls.m, d.calib.m ?? 0);
-      }
-
-      const mode = String(d.mode || '').toUpperCase();
-      btnImu.classList.toggle('active', mode !== 'NDOF');
-      btnNdof.classList.toggle('active', mode === 'NDOF');
     };
     es.onerror = () => setStatus('off', 'Getrennt');
 
@@ -696,7 +1363,55 @@
       renderer.setSize(window.innerWidth, window.innerHeight);
     });
 
+    const tmpVec = new THREE.Vector3();
+    const tmpMid = new THREE.Vector3();
     let lastTime = performance.now();
+
+    function updateCallout() {
+      if (!hoveredTarget || !hoveredTarget.userData?.info) {
+        calloutLine.style.display = 'none';
+        calloutDot.style.display = 'none';
+        calloutCard.style.display = 'none';
+        return;
+      }
+      hoveredTarget.getWorldPosition(tmpVec);
+      tmpVec.project(camera);
+      if (tmpVec.z > 1) {
+        calloutLine.style.display = 'none';
+        calloutDot.style.display = 'none';
+        calloutCard.style.display = 'none';
+        return;
+      }
+      const sx = (tmpVec.x * 0.5 + 0.5) * window.innerWidth;
+      const sy = (-tmpVec.y * 0.5 + 0.5) * window.innerHeight;
+      const dirX = sx > window.innerWidth * 0.55 ? -1 : 1;
+      const dirY = sy < 140 ? 1 : -1;
+      const kx = sx + dirX * 26;
+      const ky = sy + dirY * 26;
+      const ex = kx + dirX * 18;
+
+      calloutLine.style.display = 'block';
+      calloutDot.style.display = 'block';
+      calloutCard.style.display = 'block';
+
+      calloutDot.setAttribute('cx', sx.toFixed(1));
+      calloutDot.setAttribute('cy', sy.toFixed(1));
+      calloutLine.setAttribute('points', `${sx.toFixed(1)},${sy.toFixed(1)} ${kx.toFixed(1)},${ky.toFixed(1)} ${ex.toFixed(1)},${ky.toFixed(1)}`);
+
+      const info = hoveredTarget.userData.info;
+      calloutTitle.textContent = info.title;
+      calloutSub.textContent = liveCalloutSub(info);
+
+      calloutCard.style.top = `${Math.round(ky - 18)}px`;
+      if (dirX > 0) {
+        calloutCard.style.left = `${Math.round(ex + 6)}px`;
+        calloutCard.style.right = 'auto';
+      } else {
+        calloutCard.style.left = 'auto';
+        calloutCard.style.right = `${Math.round(window.innerWidth - ex + 6)}px`;
+      }
+    }
+
     function animate(now) {
       requestAnimationFrame(animate);
       const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
@@ -709,7 +1424,62 @@
       displayQuat.slerp(targetQuat, alpha);
       boardPivot.quaternion.copy(displayQuat);
 
+      // Smooth baro vertical elevation
+      const liftAlpha = 1 - Math.exp(-10 * dt);
+      hwState.displayLiftY += (hwState.targetLiftY - hwState.displayLiftY) * liftAlpha;
+      boardPivot.position.y = hwState.displayLiftY;
+
+      // Update floor reticle yaw + shadow fade with height
+      const e = quatToZupEulerDeg(displayQuat);
+      floorReticle.rotation.y = (e.yaw * Math.PI) / 180;
+      const liftRatio = Math.max(0, Math.min(1, hwState.displayLiftY / 1.2));
+      shadowPlane.material.opacity = 0.42 * (1 - 0.55 * liftRatio);
+      shadowPlane.scale.setScalar(1 + 0.25 * liftRatio);
+
+      // Update plumb-line & altitude tag
+      const pAttr = plumbGeo.attributes.position;
+      pAttr.setY(1, hwState.displayLiftY);
+      pAttr.needsUpdate = true;
+      plumbLine.computeLineDistances();
+
+      if (hwState.baroLiftEnabled && hwState.lastPressurePa !== null && Math.abs(hwState.baroRelM) > 0.015) {
+        tmpMid.set(0, (BENCH_Y + hwState.displayLiftY) * 0.5, 0).project(camera);
+        if (tmpMid.z <= 1) {
+          altTag.style.display = 'block';
+          altTag.style.left = `${Math.round((tmpMid.x * 0.5 + 0.5) * window.innerWidth + 8)}px`;
+          altTag.style.top = `${Math.round((-tmpMid.y * 0.5 + 0.5) * window.innerHeight - 7)}px`;
+          const cm = Math.round(hwState.baroRelM * 100);
+          altTag.textContent = `Δ ${cm >= 0 ? '+' : ''}${cm} cm`;
+        } else {
+          altTag.style.display = 'none';
+        }
+      } else {
+        altTag.style.display = 'none';
+      }
+
+      // Pulse U6 gold antenna softly when Wi-Fi AP is active
+      if (antennaMat) {
+        antennaMat.emissiveIntensity = hwState.wifiOn ? 0.55 + 0.45 * Math.sin(now * 0.006) : 0;
+      }
+
+      // Animate buzzer acoustic ripples
+      for (let i = activeRipples.length - 1; i >= 0; i--) {
+        const rp = activeRipples[i];
+        rp.age += dt;
+        const p = rp.age / rp.maxAge;
+        if (p >= 1) {
+          rp.mesh.parent?.remove(rp.mesh);
+          rp.mesh.geometry.dispose();
+          rp.mat.dispose();
+          activeRipples.splice(i, 1);
+        } else {
+          rp.mesh.scale.setScalar(1 + p * 6.5);
+          rp.mat.opacity = 0.85 * (1 - p);
+        }
+      }
+
       controls.update();
+      updateCallout();
       renderer.render(scene, camera);
     }
     requestAnimationFrame(animate);

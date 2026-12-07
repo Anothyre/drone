@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal HTTP + SSE + Serial bridge for the ESP32-S3 IMU 3D viewer."""
+"""Minimal HTTP + SSE + Serial bridge for the ESP32-S3 V3 Digital Twin."""
 
 from __future__ import annotations
 
@@ -61,6 +61,7 @@ def parse_imu_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
         return None
 
     return {
+        "type": "imu",
         "t_ms": t_ms,
         "qw": qw,
         "qx": qx,
@@ -75,6 +76,88 @@ def parse_imu_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
         "err_0x07": err_count,
         "mock": is_mock,
     }
+
+
+def parse_env_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
+    line = line.strip()
+    if not line.startswith("ENV,"):
+        return None
+    parts = line.split(",")
+    if len(parts) != 9:
+        return None
+    try:
+        return {
+            "type": "env",
+            "t_ms": int(parts[1]),
+            "pressure_pa": float(parts[2]),
+            "temp_c": float(parts[3]),
+            "batt_v": float(parts[4]),
+            "curr_a": float(parts[5]),
+            "led_mask": int(parts[6], 0) & 0x7F,
+            "wifi_on": bool(int(parts[7])),
+            "armed": bool(int(parts[8])),
+            "mock": is_mock,
+        }
+    except ValueError:
+        return None
+
+
+def parse_gps_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
+    line = line.strip()
+    if not line.startswith("GPS,"):
+        return None
+    parts = line.split(",")
+    if len(parts) != 8:
+        return None
+    try:
+        return {
+            "type": "gps",
+            "t_ms": int(parts[1]),
+            "uart_alive": bool(int(parts[2])),
+            "fix_type": int(parts[3]),
+            "sats": int(parts[4]),
+            "lat": float(parts[5]),
+            "lon": float(parts[6]),
+            "alt_m": float(parts[7]),
+            "mock": is_mock,
+        }
+    except ValueError:
+        return None
+
+
+def parse_mot_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
+    line = line.strip()
+    if not line.startswith("MOT,"):
+        return None
+    parts = line.split(",")
+    if len(parts) != 6:
+        return None
+    try:
+        return {
+            "type": "mot",
+            "t_ms": int(parts[1]),
+            "motors": [int(parts[2]), int(parts[3]), int(parts[4]), int(parts[5])],
+            "mock": is_mock,
+        }
+    except ValueError:
+        return None
+
+
+def parse_telemetry_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
+    s = line.strip()
+    if not s:
+        return None
+    if s.startswith("IMU,"):
+        return parse_imu_line(s, is_mock)
+    if s.startswith("ENV,"):
+        return parse_env_line(s, is_mock)
+    if s.startswith("GPS,"):
+        return parse_gps_line(s, is_mock)
+    if s.startswith("MOT,"):
+        return parse_mot_line(s, is_mock)
+    if s.startswith("[CMD]"):
+        return {"type": "ack", "msg": s, "mock": is_mock}
+    return None
 
 
 def euler_zyx_to_quat(roll: float, pitch: float, yaw: float) -> tuple[float, float, float, float]:
@@ -97,18 +180,26 @@ class TelemetryHub:
 
         self._sub_lock = threading.Lock()
         self._subscribers: set[queue.Queue[str]] = set()
-        self._latest_payload: str | None = None
+        self._latest_by_type: dict[str, str] = {}
 
         self._serial_lock = threading.Lock()
         self._serial: serial.Serial | None = None
+
+        self._mock_lock = threading.Lock()
         self._mock_mode = "IMU"
+        self._mock_led_mask = 0x01  # Heartbeat LED on
+        self._mock_wifi_on = False
+        self._mock_seq_until = 0.0
 
     def subscribe(self) -> queue.Queue[str]:
-        q: queue.Queue[str] = queue.Queue(maxsize=32)
+        q: queue.Queue[str] = queue.Queue(maxsize=64)
         with self._sub_lock:
             self._subscribers.add(q)
-            if self._latest_payload is not None:
-                q.put_nowait(self._latest_payload)
+            for payload in self._latest_by_type.values():
+                try:
+                    q.put_nowait(payload)
+                except queue.Full:
+                    break
         return q
 
     def unsubscribe(self, q: queue.Queue[str]) -> None:
@@ -117,8 +208,10 @@ class TelemetryHub:
 
     def publish(self, sample: dict[str, Any]) -> None:
         payload = f"data: {json.dumps(sample, separators=(',', ':'))}\n\n"
+        msg_type = str(sample.get("type", "imu"))
         with self._sub_lock:
-            self._latest_payload = payload
+            if msg_type in ("imu", "env", "gps", "mot"):
+                self._latest_by_type[msg_type] = payload
             for q in tuple(self._subscribers):
                 if q.full():
                     try:
@@ -130,21 +223,84 @@ class TelemetryHub:
                 except queue.Full:
                     pass
 
-    def send_command(self, cmd: str) -> tuple[bool, str]:
-        if cmd not in ("i", "n"):
-            return False, "invalid command"
+    def _format_wire_cmd(self, payload: dict[str, Any]) -> tuple[str | None, str]:
+        cmd = str(payload.get("cmd", "")).strip()
+        if cmd in ("i", "n"):
+            return cmd, cmd
+        if cmd == "!LED":
+            idx = payload.get("idx")
+            val = 1 if payload.get("val") else 0
+            if idx == "ALL":
+                return f"!LED ALL {val}\n", f"led ALL={val}"
+            if isinstance(idx, int) and 0 <= idx <= 6:
+                return f"!LED {idx} {val}\n", f"led {idx}={val}"
+            return None, "invalid LED index"
+        if cmd == "!LEDSEQ":
+            return "!LEDSEQ\n", "led sequence"
+        if cmd == "!BEEP":
+            try:
+                ms = int(payload.get("ms", 150))
+            except (TypeError, ValueError):
+                return None, "invalid beep duration"
+            ms = max(20, min(500, ms))
+            return f"!BEEP {ms}\n", f"beep {ms}ms"
+        if cmd == "!WIFI":
+            val = 1 if payload.get("val") else 0
+            return f"!WIFI {val}\n", f"wifi={'ON' if val else 'OFF'}"
+        if cmd == "!STOP":
+            return "!STOP\n", "stop"
+        return None, "unsupported command"
+
+    def send_command(self, payload: dict[str, Any]) -> tuple[bool, str]:
+        wire, desc = self._format_wire_cmd(payload)
+        if wire is None:
+            return False, desc
+
+        cmd = str(payload.get("cmd", "")).strip()
         if self.mock:
-            self._mock_mode = "NDOF" if cmd == "n" else "IMU"
-            return True, self._mock_mode
+            with self._mock_lock:
+                if cmd == "i":
+                    self._mock_mode = "IMU"
+                    return True, "IMU"
+                if cmd == "n":
+                    self._mock_mode = "NDOF"
+                    return True, "NDOF"
+                if cmd == "!LED":
+                    idx = payload.get("idx")
+                    val = 1 if payload.get("val") else 0
+                    if idx == "ALL":
+                        self._mock_led_mask = 0x7F if val else 0x00
+                    else:
+                        bit = 1 << int(idx)
+                        self._mock_led_mask = (self._mock_led_mask | bit) if val else (self._mock_led_mask & ~bit)
+                    self.publish({"type": "ack", "msg": f"[CMD] {desc}", "mock": True})
+                    return True, desc
+                if cmd == "!LEDSEQ":
+                    self._mock_seq_until = time.monotonic() + 2.1
+                    self.publish({"type": "ack", "msg": "[CMD] led=SEQ", "mock": True})
+                    return True, "SEQ"
+                if cmd == "!BEEP":
+                    self.publish({"type": "ack", "msg": f"[CMD] {desc}", "mock": True})
+                    return True, desc
+                if cmd == "!WIFI":
+                    self._mock_wifi_on = bool(payload.get("val"))
+                    ip_txt = " ip=192.168.4.1" if self._mock_wifi_on else ""
+                    self.publish({"type": "ack", "msg": f"[CMD] wifi={'ON' if self._mock_wifi_on else 'OFF'}{ip_txt}", "mock": True})
+                    return True, "ON" if self._mock_wifi_on else "OFF"
+                if cmd == "!STOP":
+                    self.publish({"type": "ack", "msg": "[CMD] STOP", "mock": True})
+                    return True, "STOP"
+            return True, desc
+
         with self._serial_lock:
             if self._serial is None or not self._serial.is_open:
                 return False, "serial port not open"
             try:
-                self._serial.write(cmd.encode("ascii"))
+                self._serial.write(wire.encode("ascii"))
                 self._serial.flush()
             except serial.SerialException as exc:
                 return False, str(exc)
-        return True, cmd
+        return True, desc
 
     def close(self) -> None:
         self.stop_event.set()
@@ -166,21 +322,34 @@ class TelemetryHub:
         start = time.monotonic()
         next_tick = start
         period = 0.02  # 50 Hz
+        tick = 0
         while not self.stop_event.is_set():
             now = time.monotonic()
             t = now - start
-            roll = 0.45 * math.sin(t * 1.1)
-            pitch = 0.35 * math.sin(t * 0.8 + 0.7)
-            yaw = (t * 0.65) % (2.0 * math.pi)
+            t_ms = int(t * 1000)
+
+            with self._mock_lock:
+                mode = self._mock_mode
+                wifi_on = self._mock_wifi_on
+                if now < self._mock_seq_until:
+                    step = int((t * 10) % 7)
+                    led_mask = 1 << step
+                else:
+                    led_mask = self._mock_led_mask
+
+            roll = 0.36 * math.sin(t * 0.95)
+            pitch = 0.28 * math.sin(t * 0.72 + 0.6)
+            yaw = (t * 0.42) % (2.0 * math.pi)
             qw, qx, qy, qz = euler_zyx_to_quat(roll, pitch, yaw)
 
-            gx = math.degrees(0.45 * 1.1 * math.cos(t * 1.1))
-            gy = math.degrees(0.35 * 0.8 * math.cos(t * 0.8 + 0.7))
-            gz = math.degrees(0.65)
+            gx = math.degrees(0.36 * 0.95 * math.cos(t * 0.95))
+            gy = math.degrees(0.28 * 0.72 * math.cos(t * 0.72 + 0.6))
+            gz = math.degrees(0.42)
 
-            calib_val = 0xFF if self._mock_mode == "NDOF" else 0xFC
-            sample = {
-                "t_ms": int(t * 1000),
+            calib_val = 0xFF if mode == "NDOF" else 0xFC
+            self.publish({
+                "type": "imu",
+                "t_ms": t_ms,
                 "qw": round(qw, 5),
                 "qx": round(qx, 5),
                 "qy": round(qy, 5),
@@ -188,13 +357,48 @@ class TelemetryHub:
                 "gx": round(gx, 2),
                 "gy": round(gy, 2),
                 "gz": round(gz, 2),
-                "mode": self._mock_mode,
+                "mode": mode,
                 "calib_hex": f"{calib_val:02X}",
                 "calib": decode_calib(calib_val),
                 "err_0x07": 0,
                 "mock": True,
-            }
-            self.publish(sample)
+            })
+
+            # 10 Hz ENV (Baro lift wave 0..0.48m, 4S LiPo, LEDs, Wi-Fi)
+            if tick % 5 == 0:
+                alt_m = 0.24 * (1.0 - math.cos(t * 0.45))  # 0.00 -> 0.48 m smooth hand lift
+                pressure_pa = 101325.0 - alt_m * 11.95
+                temp_c = 24.4 + 0.12 * math.sin(t * 0.15)
+                batt_v = 15.42 - 0.02 * math.sin(t * 0.2)
+                curr_a = (0.46 if wifi_on else 0.34) + 0.015 * bin(led_mask).count("1")
+                self.publish({
+                    "type": "env",
+                    "t_ms": t_ms,
+                    "pressure_pa": round(pressure_pa, 2),
+                    "temp_c": round(temp_c, 2),
+                    "batt_v": round(batt_v, 2),
+                    "curr_a": round(curr_a, 2),
+                    "led_mask": led_mask,
+                    "wifi_on": wifi_on,
+                    "armed": False,
+                    "mock": True,
+                })
+
+            # 2 Hz GPS
+            if tick % 25 == 0:
+                self.publish({
+                    "type": "gps",
+                    "t_ms": t_ms,
+                    "uart_alive": True,
+                    "fix_type": 3,
+                    "sats": 8,
+                    "lat": 48.0427,
+                    "lon": 14.4213,
+                    "alt_m": 310.4,
+                    "mock": True,
+                })
+
+            tick += 1
             next_tick += period
             sleep_s = next_tick - time.monotonic()
             if sleep_s > 0:
@@ -228,7 +432,7 @@ class TelemetryHub:
                     if not raw:
                         continue
                     line = raw.decode("utf-8", errors="ignore")
-                    sample = parse_imu_line(line, is_mock=False)
+                    sample = parse_telemetry_line(line, is_mock=False)
                     if sample is not None:
                         self.publish(sample)
             except serial.SerialException as exc:
@@ -343,23 +547,22 @@ def make_handler(hub: TelemetryHub, board_json_bytes: bytes | None, board_stl_by
             except (UnicodeDecodeError, json.JSONDecodeError):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid JSON"})
                 return
-            cmd = payload.get("cmd") if isinstance(payload, dict) else None
-            if cmd not in ("i", "n"):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "cmd must be 'i' or 'n'"})
+            if not isinstance(payload, dict):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "expected JSON object"})
                 return
-            ok, detail = hub.send_command(cmd)
-            status = HTTPStatus.OK if ok else HTTPStatus.SERVICE_UNAVAILABLE
-            self._send_json(status, {"ok": ok, "cmd": cmd, "detail": detail})
+            ok, detail = hub.send_command(payload)
+            status = HTTPStatus.OK if ok else (HTTPStatus.SERVICE_UNAVAILABLE if "serial" in detail else HTTPStatus.BAD_REQUEST)
+            self._send_json(status, {"ok": ok, "cmd": payload.get("cmd"), "detail": detail})
 
     return ImuViewerHandler
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Live 3D IMU orientation viewer server")
+    parser = argparse.ArgumentParser(description="Live 3D V3 Flight Controller Digital Twin server")
     parser.add_argument("--port", default="COM10", help="Serial port (default: COM10)")
     parser.add_argument("--baud", type=int, default=115200, help="Serial baud rate (default: 115200)")
     parser.add_argument("--http-port", type=int, default=8765, help="HTTP server port (default: 8765)")
-    parser.add_argument("--mock", action="store_true", help="Run synthetic rotating quaternion demo")
+    parser.add_argument("--mock", action="store_true", help="Run full synthetic V3 hardware demo")
     args = parser.parse_args()
 
     if not INDEX_PATH.is_file():
@@ -392,7 +595,7 @@ def main() -> int:
         signal.signal(signal.SIGTERM, handle_sig)
 
     mode_str = "MOCK" if args.mock else f"SERIAL {args.port}@{args.baud}"
-    print(f"IMU Viewer ({mode_str}) -> http://127.0.0.1:{args.http_port}/", flush=True)
+    print(f"V3 Digital Twin ({mode_str}) -> http://127.0.0.1:{args.http_port}/", flush=True)
     try:
         server.serve_forever()
     finally:
