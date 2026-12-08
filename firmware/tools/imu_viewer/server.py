@@ -157,6 +157,31 @@ def parse_mot_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
         return None
 
 
+def parse_mag_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
+    line = line.strip()
+    if not line.startswith("MAG,"):
+        return None
+    parts = line.split(",")
+    if len(parts) != 5:
+        return None
+    try:
+        t_ms = int(parts[1])
+        mx = float(parts[2])
+        my = float(parts[3])
+        mz = float(parts[4])
+    except ValueError:
+        return None
+    return {
+        "type": "mag",
+        "t_ms": t_ms,
+        "mx": mx,
+        "my": my,
+        "mz": mz,
+        "mag_ut": round(math.sqrt(mx * mx + my * my + mz * mz), 2),
+        "mock": is_mock,
+    }
+
+
 def parse_telemetry_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
     s = line.strip()
     if not s:
@@ -169,6 +194,8 @@ def parse_telemetry_line(line: str, is_mock: bool = False) -> dict[str, Any] | N
         return parse_gps_line(s, is_mock)
     if s.startswith("MOT,"):
         return parse_mot_line(s, is_mock)
+    if s.startswith("MAG,"):
+        return parse_mag_line(s, is_mock)
 
     bm = _BARO_RE.match(s)
     if bm and bm.group(1) == "YES":
@@ -304,7 +331,7 @@ class TelemetryHub:
 
         payload = f"data: {json.dumps(sample, separators=(',', ':'))}\n\n"
         with self._sub_lock:
-            if msg_type in ("imu", "env", "gps", "mot"):
+            if msg_type in ("imu", "env", "gps", "mot", "mag"):
                 self._latest_by_type[msg_type] = payload
             for q in tuple(self._subscribers):
                 if q.full():
@@ -548,6 +575,22 @@ class TelemetryHub:
                     "t_ms": t_ms,
                     "motors": motors,
                     "armed": armed,
+                    "mock": True,
+                })
+                if mode == "NDOF":
+                    emi = mot_load * 3.1
+                    mx = 21.4 + 0.8 * math.sin(t * 0.7) + emi
+                    my = 3.2 + 0.6 * math.cos(t * 0.5) - 0.5 * emi
+                    mz = -42.8 + 0.4 * math.sin(t * 0.3) + 0.8 * emi
+                else:
+                    mx = my = mz = 0.0
+                self.publish({
+                    "type": "mag",
+                    "t_ms": t_ms,
+                    "mx": round(mx, 2),
+                    "my": round(my, 2),
+                    "mz": round(mz, 2),
+                    "mag_ut": round(math.sqrt(mx * mx + my * my + mz * mz), 2),
                     "mock": True,
                 })
 

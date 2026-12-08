@@ -604,6 +604,10 @@
           <div class="spark-head"><span>Akku</span><span class="mono" id="sp-batt-val">—</span></div>
           <svg class="spark-svg" viewBox="0 0 220 26" preserveAspectRatio="none"><polyline id="sp-batt" fill="none" stroke="#22c55e" stroke-width="1.3" points="" /></svg>
         </div>
+        <div class="spark-item">
+          <div class="spark-head"><span>Mag |B|</span><span class="mono" id="sp-mag-val">—</span></div>
+          <svg class="spark-svg" viewBox="0 0 220 26" preserveAspectRatio="none"><polyline id="sp-mag" fill="none" stroke="#d9a441" stroke-width="1.3" points="" /></svg>
+        </div>
       </div>
     </div>
 
@@ -1118,6 +1122,7 @@
       extControlsEnabled: null,
       armed: false,
       motors: [1000, 1000, 1000, 1000],
+      magUt: 0,
     };
 
     // Quaternion state (verified V3 BNO055 B.Cu mount)
@@ -1203,6 +1208,8 @@
     const spBaroVal = document.getElementById('sp-baro-val');
     const spBatt = document.getElementById('sp-batt');
     const spBattVal = document.getElementById('sp-batt-val');
+    const spMag = document.getElementById('sp-mag');
+    const spMagVal = document.getElementById('sp-mag-val');
 
     const chkPropsOff = document.getElementById('chk-props-off');
     const btnArm = document.getElementById('btn-arm');
@@ -1342,7 +1349,10 @@
       }
       if (info.kind === 'buzzer') return 'Klick für Test-Beep';
       if (info.kind === 'esp32') return `WLAN AP ${hwState.wifiOn ? 'AN (192.168.4.1)' : 'AUS'} · Klick zum Umschalten`;
-      if (info.kind === 'bno055') return `${hwState.imuMode} · Roll ${rollVal.textContent}° Pitch ${pitchVal.textContent}°`;
+      if (info.kind === 'bno055') {
+        const magNote = hwState.imuMode === 'NDOF' && hwState.magUt > 0.05 ? ` · |B| ${hwState.magUt.toFixed(1)} µT` : '';
+        return `${hwState.imuMode} · Roll ${rollVal.textContent}° Pitch ${pitchVal.textContent}°${magNote}`;
+      }
       if (info.kind === 'dps368') {
         return hwState.lastPressurePa !== null
           ? `${(hwState.baroRelM * 100 >= 0 ? '+' : '') + (hwState.baroRelM * 100).toFixed(0)} cm · ${hwState.tempC?.toFixed(1) ?? '—'} °C`
@@ -1420,6 +1430,7 @@
     const gyroBuf = [];
     const baroBuf = [];
     const battBuf = [];
+    const magBuf = [];
     let lastGyroSampleMs = 0;
     let lastDiagUpdateMs = 0;
 
@@ -1721,6 +1732,14 @@
           hwState.motors[i] = Number(v);
           if (mEls[i]) mEls[i].textContent = v > 0 ? `${v}` : '1000';
         });
+      } else if (msgType === 'mag') {
+        const magUt = d.mag_ut !== undefined && d.mag_ut !== null
+          ? Number(d.mag_ut)
+          : Math.hypot(Number(d.mx || 0), Number(d.my || 0), Number(d.mz || 0));
+        hwState.magUt = magUt;
+        spMagVal.textContent = (magUt < 0.05 && hwState.imuMode !== 'NDOF') ? 'Aus (IMU)' : `${magUt.toFixed(1)} µT`;
+        pushSpark(magBuf, magUt, 100);
+        renderSpark(spMag, magBuf, 4);
       } else if (msgType === 'ack') {
         ackLine.textContent = d.msg;
       }
