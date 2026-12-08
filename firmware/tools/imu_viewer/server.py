@@ -258,6 +258,10 @@ class TelemetryHub:
         self._mock_seq_until = 0.0
         self._mock_alt_zero = 0.0
         self._mock_last_alt = 0.0
+        self._mock_armed = False
+        self._mock_motors = [1000, 1000, 1000, 1000]
+        self._mot_last_hb = 0.0
+        self._serial_armed = False
 
     def subscribe(self) -> queue.Queue[str]:
         q: queue.Queue[str] = queue.Queue(maxsize=64)
@@ -332,6 +336,21 @@ class TelemetryHub:
         if cmd == "!WIFI":
             val = 1 if payload.get("val") else 0
             return f"!WIFI {val}\n", f"wifi={'ON' if val else 'OFF'}"
+        if cmd == "!ARM":
+            val = 1 if payload.get("val") else 0
+            return f"!ARM {val}\n", f"armed={val}"
+        if cmd == "!MOT":
+            ch = payload.get("ch")
+            try:
+                us = int(payload.get("us", 1000))
+            except (TypeError, ValueError):
+                return None, "invalid motor us"
+            us = max(1000, min(1250, us))
+            if ch == "ALL":
+                return f"!MOT ALL {us}\n", f"mot ALL={us}"
+            if isinstance(ch, int) and 1 <= ch <= 4:
+                return f"!MOT {ch} {us}\n", f"mot {ch}={us}"
+            return None, "invalid motor channel"
         if cmd == "!STOP":
             return "!STOP\n", "stop"
         return None, "unsupported command"
@@ -382,7 +401,29 @@ class TelemetryHub:
                     ip_txt = " ip=192.168.4.1" if self._mock_wifi_on else ""
                     self.publish({"type": "ack", "msg": f"[CMD] wifi={'ON' if self._mock_wifi_on else 'OFF'}{ip_txt}", "mock": True})
                     return True, "ON" if self._mock_wifi_on else "OFF"
+                if cmd == "!ARM":
+                    arm = bool(payload.get("val"))
+                    self._mock_armed = arm
+                    if not arm:
+                        self._mock_motors = [1000, 1000, 1000, 1000]
+                    self._mot_last_hb = time.monotonic()
+                    self.publish({"type": "ack", "msg": f"[CMD] armed={1 if arm else 0}", "mock": True})
+                    return True, "armed=1" if arm else "armed=0"
+                if cmd == "!MOT":
+                    if not self._mock_armed:
+                        return False, "disarmed"
+                    ch = payload.get("ch")
+                    us = max(1000, min(1250, int(payload.get("us", 1000))))
+                    if ch == "ALL":
+                        self._mock_motors = [us, us, us, us]
+                    else:
+                        self._mock_motors[int(ch) - 1] = us
+                    self._mot_last_hb = time.monotonic()
+                    self.publish({"type": "ack", "msg": f"[CMD] {desc}", "mock": True})
+                    return True, desc
                 if cmd == "!STOP":
+                    self._mock_armed = False
+                    self._mock_motors = [1000, 1000, 1000, 1000]
                     self.publish({"type": "ack", "msg": "[CMD] STOP", "mock": True})
                     return True, "STOP"
             return True, desc
@@ -395,6 +436,13 @@ class TelemetryHub:
                 self._serial.flush()
             except serial.SerialException as exc:
                 return False, str(exc)
+            if cmd == "!ARM":
+                self._serial_armed = bool(payload.get("val"))
+                self._mot_last_hb = time.monotonic()
+            elif cmd == "!MOT":
+                self._mot_last_hb = time.monotonic()
+            elif cmd == "!STOP":
+                self._serial_armed = False
         return True, desc
 
     def close(self) -> None:
@@ -423,15 +471,24 @@ class TelemetryHub:
             t = now - start
             t_ms = int(t * 1000)
 
+            watchdog_triggered = False
             with self._mock_lock:
                 mode = self._mock_mode
                 wifi_on = self._mock_wifi_on
                 alt_zero = self._mock_alt_zero
+                if self._mock_armed and any(m > 1000 for m in self._mock_motors) and (now - self._mot_last_hb > 1.5):
+                    self._mock_motors = [1000, 1000, 1000, 1000]
+                    self._mock_armed = False
+                    watchdog_triggered = True
+                armed = self._mock_armed
+                motors = list(self._mock_motors)
                 if now < self._mock_seq_until:
                     step = int((t * 10) % 7)
                     led_mask = 1 << step
                 else:
                     led_mask = self._mock_led_mask
+            if watchdog_triggered:
+                self.publish({"type": "ack", "msg": "[CMD] watchdog=STOP", "mock": True})
 
             roll = 0.36 * math.sin(t * 0.95)
             pitch = 0.28 * math.sin(t * 0.72 + 0.6)
@@ -468,7 +525,8 @@ class TelemetryHub:
                 pressure_pa = 101325.0 - raw_alt * 11.95
                 temp_c = 24.4 + 0.12 * math.sin(t * 0.15)
                 batt_v = 15.42 - 0.02 * math.sin(t * 0.2)
-                curr_a = (0.46 if wifi_on else 0.34) + 0.015 * bin(led_mask).count("1")
+                mot_load = sum(max(0, m - 1000) / 250.0 * 0.8 for m in motors) if armed else 0.0
+                curr_a = (0.46 if wifi_on else 0.34) + 0.015 * bin(led_mask).count("1") + mot_load
                 self.publish({
                     "type": "env",
                     "t_ms": t_ms,
@@ -481,7 +539,15 @@ class TelemetryHub:
                     "on_battery": True,
                     "led_mask": led_mask,
                     "wifi_on": wifi_on,
-                    "armed": False,
+                    "armed": armed,
+                    "native": True,
+                    "mock": True,
+                })
+                self.publish({
+                    "type": "mot",
+                    "t_ms": t_ms,
+                    "motors": motors,
+                    "armed": armed,
                     "mock": True,
                 })
 
@@ -541,6 +607,12 @@ class TelemetryHub:
                         with self._serial_lock:
                             if self._serial is not None and self._serial.is_open:
                                 self._serial.write(b"a")
+                    with self._serial_lock:
+                        if self._serial_armed and (time.monotonic() - self._mot_last_hb > 1.5):
+                            if self._serial is not None and self._serial.is_open:
+                                self._serial.write(b"!STOP\n")
+                                self._serial.flush()
+                            self._serial_armed = False
                     raw = ser.readline()
                     if not raw:
                         continue

@@ -341,20 +341,81 @@
       font-size: 11.5px;
     }
     .kv-row .k { color: var(--muted); }
-    .motor-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 5px;
-      opacity: 0.48;
-      pointer-events: none;
+    .spark-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      border-top: 1px solid var(--border);
+      padding-top: 6px;
     }
-    .motor-slot {
-      border: 1px dashed var(--border-strong);
-      border-radius: 5px;
-      padding: 6px 4px;
-      text-align: center;
-      font-size: 10.5px;
+    .spark-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .spark-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
       color: var(--muted);
+    }
+    .spark-svg {
+      width: 100%;
+      height: 26px;
+      display: block;
+      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      border-radius: 4px;
+    }
+    .mot-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      border-top: 1px solid var(--border);
+      padding-top: 7px;
+    }
+    .props-check {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11.5px;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .props-check input {
+      accent-color: var(--signal);
+      cursor: pointer;
+    }
+    .mot-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .mot-actions button {
+      border-color: var(--border);
+      padding: 5px 8px;
+      font-size: 11.5px;
+    }
+    .mot-actions button:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    .mot-row {
+      display: grid;
+      grid-template-columns: 44px 1fr 48px;
+      align-items: center;
+      gap: 7px;
+      font-size: 11.5px;
+    }
+    .mot-row input[type="range"] {
+      width: 100%;
+      accent-color: var(--signal);
+      margin: 0;
+      cursor: pointer;
+    }
+    .mot-row input[type="range"]:disabled {
+      opacity: 0.38;
+      cursor: default;
     }
     #ack-line {
       font-size: 11px;
@@ -526,12 +587,59 @@
     </div>
 
     <div class="d-section">
-      <div class="d-section-title"><span>Motor-Prüfstand (Stage 2)</span><span style="font-size:10.5px;">Gesperrt</span></div>
-      <div class="motor-grid">
-        <div class="motor-slot">M1<div class="mono" id="m1-val">—</div></div>
-        <div class="motor-slot">M2<div class="mono" id="m2-val">—</div></div>
-        <div class="motor-slot">M3<div class="mono" id="m3-val">—</div></div>
-        <div class="motor-slot">M4<div class="mono" id="m4-val">—</div></div>
+      <div class="d-section-title">
+        <span>Link & Verlauf</span>
+        <span class="mono" style="font-size:10.5px;"><span id="d-link-hz">0 Hz</span> · <span id="d-err-rate">0.0/s</span></span>
+      </div>
+      <div class="spark-list">
+        <div class="spark-item">
+          <div class="spark-head"><span>Gyro |ω|</span><span class="mono" id="sp-gyro-val">0.0 °/s</span></div>
+          <svg class="spark-svg" viewBox="0 0 220 26" preserveAspectRatio="none"><polyline id="sp-gyro" fill="none" stroke="#94a3b8" stroke-width="1.3" points="" /></svg>
+        </div>
+        <div class="spark-item">
+          <div class="spark-head"><span>Baro Δh</span><span class="mono" id="sp-baro-val">0 cm</span></div>
+          <svg class="spark-svg" viewBox="0 0 220 26" preserveAspectRatio="none"><polyline id="sp-baro" fill="none" stroke="#38bdf8" stroke-width="1.3" points="" /></svg>
+        </div>
+        <div class="spark-item">
+          <div class="spark-head"><span>Akku</span><span class="mono" id="sp-batt-val">—</span></div>
+          <svg class="spark-svg" viewBox="0 0 220 26" preserveAspectRatio="none"><polyline id="sp-batt" fill="none" stroke="#22c55e" stroke-width="1.3" points="" /></svg>
+        </div>
+      </div>
+    </div>
+
+    <div class="d-section">
+      <div class="d-section-title"><span>Motor-Prüfstand</span><span class="mono" id="mot-state-lbl" style="font-size:10.5px;">Disarmed</span></div>
+      <div class="mot-panel">
+        <label class="props-check"><input type="checkbox" id="chk-props-off" /> Propeller demontiert (Props Off)</label>
+        <div class="mot-actions">
+          <button id="btn-arm" type="button" disabled>Arm</button>
+          <button id="btn-mot-stop" type="button">Stop</button>
+        </div>
+        <div class="mot-row">
+          <span class="k">Master</span>
+          <input id="mot-master" type="range" min="1000" max="1250" step="5" value="1000" disabled />
+          <span class="mono" id="mot-master-val">1000</span>
+        </div>
+        <div class="mot-row">
+          <span class="k">M1</span>
+          <input id="mot-s1" type="range" min="1000" max="1250" step="5" value="1000" disabled />
+          <span class="mono" id="m1-val">1000</span>
+        </div>
+        <div class="mot-row">
+          <span class="k">M2</span>
+          <input id="mot-s2" type="range" min="1000" max="1250" step="5" value="1000" disabled />
+          <span class="mono" id="m2-val">1000</span>
+        </div>
+        <div class="mot-row">
+          <span class="k">M3</span>
+          <input id="mot-s3" type="range" min="1000" max="1250" step="5" value="1000" disabled />
+          <span class="mono" id="m3-val">1000</span>
+        </div>
+        <div class="mot-row">
+          <span class="k">M4</span>
+          <input id="mot-s4" type="range" min="1000" max="1250" step="5" value="1000" disabled />
+          <span class="mono" id="m4-val">1000</span>
+        </div>
       </div>
     </div>
 
@@ -615,6 +723,7 @@
     // Interactive scene handles
     const interactiveTargets = [];
     const ledMaterials = new Map();
+    const motorVisuals = new Map();
     let antennaMat = null;
     const activeRipples = [];
     let buzzerWorldAnchor = null;
@@ -830,6 +939,27 @@
         for (let i = 0; i < pins; i++) {
           addBox(0, 4.25, i * 2.54, 0.64, 8.5, 0.64, mats.gold);
         }
+        if (c.ref.startsWith('Motor')) {
+          const mIdx = parseInt(c.ref.slice(5), 10) - 1;
+          if (mIdx >= 0 && mIdx <= 3) {
+            const rotorGroup = new THREE.Group();
+            rotorGroup.position.set(cx, side * 10.2, cy);
+            const rMat = new THREE.MeshBasicMaterial({
+              color: 0xe86a2c,
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: 0.4,
+            });
+            const ring = new THREE.Mesh(new THREE.RingGeometry(4.1, 4.8, 28), rMat);
+            ring.rotation.x = -Math.PI / 2;
+            const b1 = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.16, 0.52), rMat);
+            const b2 = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 8.4), rMat);
+            rotorGroup.add(ring, b1, b2);
+            rotorGroup.visible = false;
+            group.add(rotorGroup);
+            motorVisuals.set(mIdx, { group: rotorGroup, mat: rMat });
+          }
+        }
       } else if (kind === 'cap_rad') {
         const r = Math.min(w, h) * 0.5;
         addCyl(cx, 5.2, cy, r, r, 10.4, mats.capBlue, 20);
@@ -986,6 +1116,8 @@
       targetLiftY: 0,
       displayLiftY: 0,
       extControlsEnabled: null,
+      armed: false,
+      motors: [1000, 1000, 1000, 1000],
     };
 
     // Quaternion state (verified V3 BNO055 B.Cu mount)
@@ -1063,6 +1195,27 @@
     const dGpsFix = document.getElementById('d-gps-fix');
     const dGpsSats = document.getElementById('d-gps-sats');
     const dGpsPos = document.getElementById('d-gps-pos');
+    const dLinkHz = document.getElementById('d-link-hz');
+    const dErrRate = document.getElementById('d-err-rate');
+    const spGyro = document.getElementById('sp-gyro');
+    const spGyroVal = document.getElementById('sp-gyro-val');
+    const spBaro = document.getElementById('sp-baro');
+    const spBaroVal = document.getElementById('sp-baro-val');
+    const spBatt = document.getElementById('sp-batt');
+    const spBattVal = document.getElementById('sp-batt-val');
+
+    const chkPropsOff = document.getElementById('chk-props-off');
+    const btnArm = document.getElementById('btn-arm');
+    const btnMotStop = document.getElementById('btn-mot-stop');
+    const motStateLbl = document.getElementById('mot-state-lbl');
+    const motMaster = document.getElementById('mot-master');
+    const motMasterVal = document.getElementById('mot-master-val');
+    const motSliders = [
+      document.getElementById('mot-s1'),
+      document.getElementById('mot-s2'),
+      document.getElementById('mot-s3'),
+      document.getElementById('mot-s4'),
+    ];
     const mEls = [
       document.getElementById('m1-val'),
       document.getElementById('m2-val'),
@@ -1258,7 +1411,158 @@
       }
       document.getElementById('btn-leds-on').disabled = !enabled;
       document.getElementById('btn-leds-off').disabled = !enabled;
+      syncMotorControls();
     }
+
+    // Sparklines & link diagnostics
+    const imuTimes = [];
+    const overrunHist = [];
+    const gyroBuf = [];
+    const baroBuf = [];
+    const battBuf = [];
+    let lastGyroSampleMs = 0;
+    let lastDiagUpdateMs = 0;
+
+    function pushSpark(buf, val, maxLen) {
+      buf.push(val);
+      if (buf.length > maxLen) buf.shift();
+    }
+
+    function renderSpark(polyEl, buf, minSpan) {
+      if (buf.length < 2) {
+        polyEl.setAttribute('points', '');
+        return;
+      }
+      let lo = Math.min(...buf);
+      let hi = Math.max(...buf);
+      if (hi - lo < minSpan) {
+        const mid = (lo + hi) * 0.5;
+        lo = mid - minSpan * 0.5;
+        hi = mid + minSpan * 0.5;
+      }
+      const w = 220;
+      const h = 26;
+      const pad = 2.5;
+      const span = hi - lo || 1;
+      const pts = buf.map((v, i) => {
+        const x = (i / (buf.length - 1)) * w;
+        const y = h - pad - ((v - lo) / span) * (h - 2 * pad);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      });
+      polyEl.setAttribute('points', pts.join(' '));
+    }
+
+    // Motor testbench controls & safety interlock
+    function syncMotorControls() {
+      const canArm = Boolean(hwState.extControlsEnabled && chkPropsOff.checked);
+      btnArm.disabled = !canArm && !hwState.armed;
+      btnArm.textContent = hwState.armed ? 'Disarm' : 'Arm';
+      btnArm.classList.toggle('active', hwState.armed);
+      motStateLbl.textContent = hwState.armed ? 'ARMED' : (hwState.extControlsEnabled ? 'Disarmed' : 'Gesperrt');
+      motStateLbl.style.color = hwState.armed ? 'var(--signal)' : '';
+
+      const canSpin = Boolean(hwState.extControlsEnabled && chkPropsOff.checked && hwState.armed);
+      motMaster.disabled = !canSpin;
+      for (const s of motSliders) s.disabled = !canSpin;
+    }
+
+    function resetMotorSlidersUi() {
+      motMaster.value = '1000';
+      motMasterVal.textContent = '1000';
+      hwState.motors = [1000, 1000, 1000, 1000];
+      motSliders.forEach((s, i) => {
+        s.value = '1000';
+        mEls[i].textContent = '1000';
+      });
+    }
+
+    function triggerMotorStop() {
+      const wasActive = hwState.armed || hwState.motors.some((v) => v > 1000);
+      hwState.armed = false;
+      resetMotorSlidersUi();
+      syncMotorControls();
+      if (wasActive || hwState.extControlsEnabled) {
+        sendCmd({ cmd: '!STOP' });
+      }
+    }
+
+    let lastMotSendMs = 0;
+    function sendMotorThrottled(ch, us, immediate) {
+      const now = performance.now();
+      if (!immediate && now - lastMotSendMs < 95) return;
+      lastMotSendMs = now;
+      sendCmd({ cmd: '!MOT', ch, us });
+    }
+
+    chkPropsOff.addEventListener('change', () => {
+      if (!chkPropsOff.checked && hwState.armed) {
+        triggerMotorStop();
+      } else {
+        syncMotorControls();
+      }
+    });
+
+    btnArm.addEventListener('click', () => {
+      if (hwState.armed) {
+        triggerMotorStop();
+      } else if (hwState.extControlsEnabled && chkPropsOff.checked) {
+        hwState.armed = true;
+        syncMotorControls();
+        sendCmd({ cmd: '!ARM', val: 1 });
+      }
+    });
+
+    btnMotStop.addEventListener('click', () => triggerMotorStop());
+
+    motMaster.addEventListener('input', () => {
+      const us = Number(motMaster.value);
+      motMasterVal.textContent = String(us);
+      hwState.motors = [us, us, us, us];
+      motSliders.forEach((s, i) => {
+        s.value = String(us);
+        mEls[i].textContent = String(us);
+      });
+      sendMotorThrottled('ALL', us, false);
+    });
+    motMaster.addEventListener('change', () => sendMotorThrottled('ALL', Number(motMaster.value), true));
+
+    motSliders.forEach((slider, idx) => {
+      slider.addEventListener('input', () => {
+        const us = Number(slider.value);
+        hwState.motors[idx] = us;
+        mEls[idx].textContent = String(us);
+        sendMotorThrottled(idx + 1, us, false);
+      });
+      slider.addEventListener('change', () => sendMotorThrottled(idx + 1, Number(slider.value), true));
+    });
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && hwState.armed) triggerMotorStop();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && hwState.armed) triggerMotorStop();
+    });
+    window.addEventListener('beforeunload', () => {
+      if (hwState.armed && navigator.sendBeacon) {
+        navigator.sendBeacon('/cmd', JSON.stringify({ cmd: '!STOP' }));
+      }
+    });
+
+    // Keep 1.5 s server motor watchdog fed while armed with active throttle
+    setInterval(() => {
+      if (!hwState.armed) return;
+      const m = hwState.motors;
+      if (!m.some((v) => v > 1000)) return;
+      if (m.every((v) => v === m[0])) {
+        sendCmd({ cmd: '!MOT', ch: 'ALL', us: m[0] });
+      } else {
+        m.forEach((us, i) => {
+          if (us > 1000) sendCmd({ cmd: '!MOT', ch: i + 1, us });
+        });
+      }
+    }, 500);
+
+    syncMotorControls();
 
     // SSE Telemetry Stream
     const es = new EventSource('/events');
@@ -1317,6 +1621,28 @@
         hwState.imuMode = mode === 'NDOF' ? 'NDOF' : 'IMU';
         btnImu.classList.toggle('mode-active', hwState.imuMode !== 'NDOF');
         btnNdof.classList.toggle('mode-active', hwState.imuMode === 'NDOF');
+
+        const nowMs = performance.now();
+        imuTimes.push(nowMs);
+        overrunHist.push([nowMs, Number(d.err_0x07 ?? 0)]);
+        while (imuTimes.length > 0 && nowMs - imuTimes[0] > 1000) imuTimes.shift();
+        while (overrunHist.length > 1 && nowMs - overrunHist[0][0] > 1000) overrunHist.shift();
+        if (nowMs - lastDiagUpdateMs >= 250) {
+          lastDiagUpdateMs = nowMs;
+          dLinkHz.textContent = `${imuTimes.length} Hz`;
+          if (overrunHist.length >= 2) {
+            const dtS = Math.max(0.1, (nowMs - overrunHist[0][0]) / 1000);
+            const dErr = Math.max(0, overrunHist[overrunHist.length - 1][1] - overrunHist[0][1]);
+            dErrRate.textContent = `${(dErr / dtS).toFixed(1)}/s`;
+          }
+        }
+        if (nowMs - lastGyroSampleMs >= 100) {
+          lastGyroSampleMs = nowMs;
+          const mag = Math.hypot(gx, gy, gz);
+          spGyroVal.textContent = `${mag.toFixed(1)} °/s`;
+          pushSpark(gyroBuf, mag, 100);
+          renderSpark(spGyro, gyroBuf, 5);
+        }
       } else if (msgType === 'env') {
         if (d.pressure_pa !== null && d.pressure_pa !== undefined) {
           hwState.lastPressurePa = d.pressure_pa;
@@ -1338,6 +1664,9 @@
           dPress.textContent = `${(d.pressure_pa / 100).toFixed(2)} hPa`;
           dAlt.textContent = cmStr;
           dTemp.textContent = tempStr;
+          spBaroVal.textContent = cmStr;
+          pushSpark(baroBuf, cm, 100);
+          renderSpark(spBaro, baroBuf, 10);
         }
 
         hwState.battV = d.batt_v;
@@ -1345,18 +1674,30 @@
         hwState.wifiOn = Boolean(d.wifi_on);
         btnWifi.classList.toggle('active', hwState.wifiOn);
         applyLedMask(d.led_mask ?? 0);
+        if (d.armed !== undefined && Boolean(d.armed) !== hwState.armed) {
+          hwState.armed = Boolean(d.armed);
+          if (!hwState.armed) resetMotorSlidersUi();
+          syncMotorControls();
+        }
 
         if (d.batt_v !== null && d.batt_v !== undefined) {
           const onBatt = d.on_battery !== undefined && d.on_battery !== null ? Boolean(d.on_battery) : d.batt_v > 6.0;
           if (!onBatt) {
             stripBatt.textContent = 'USB';
             dBatt.textContent = `USB (${Number(d.batt_v).toFixed(2)} V)`;
+            spBattVal.textContent = 'USB';
           } else if (d.curr_a !== null && d.curr_a !== undefined) {
             stripBatt.textContent = `${Number(d.batt_v).toFixed(2)} V · ${Number(d.curr_a).toFixed(2)} A`;
             dBatt.textContent = `${Number(d.batt_v).toFixed(2)} V`;
+            spBattVal.textContent = `${Number(d.batt_v).toFixed(2)} V`;
+            pushSpark(battBuf, Number(d.batt_v), 60);
+            renderSpark(spBatt, battBuf, 0.25);
           } else {
             stripBatt.textContent = `${Number(d.batt_v).toFixed(2)} V`;
             dBatt.textContent = `${Number(d.batt_v).toFixed(2)} V`;
+            spBattVal.textContent = `${Number(d.batt_v).toFixed(2)} V`;
+            pushSpark(battBuf, Number(d.batt_v), 60);
+            renderSpark(spBatt, battBuf, 0.25);
           }
         }
         if (d.curr_a !== null && d.curr_a !== undefined && d.batt_v !== null) {
@@ -1372,8 +1713,13 @@
         dGpsSats.textContent = String(d.sats);
         dGpsPos.textContent = d.fix_type >= 2 ? `${d.lat.toFixed(4)}, ${d.lon.toFixed(4)}` : 'Kein Fix';
       } else if (msgType === 'mot' && Array.isArray(d.motors)) {
+        if (d.armed !== undefined && Boolean(d.armed) !== hwState.armed) {
+          hwState.armed = Boolean(d.armed);
+          syncMotorControls();
+        }
         d.motors.forEach((v, i) => {
-          if (mEls[i]) mEls[i].textContent = v > 0 ? `${v}` : '—';
+          hwState.motors[i] = Number(v);
+          if (mEls[i]) mEls[i].textContent = v > 0 ? `${v}` : '1000';
         });
       } else if (msgType === 'ack') {
         ackLine.textContent = d.msg;
@@ -1478,6 +1824,19 @@
       // Pulse U6 gold antenna softly when Wi-Fi AP is active
       if (antennaMat) {
         antennaMat.emissiveIntensity = hwState.wifiOn ? 0.55 + 0.45 * Math.sin(now * 0.006) : 0;
+      }
+
+      // Spin 3D rotor rings on Motor1..4 when armed above idle
+      for (const [idx, rv] of motorVisuals.entries()) {
+        const us = hwState.motors[idx] ?? 1000;
+        const t = hwState.armed ? Math.max(0, (us - 1000) / 250) : 0;
+        if (t <= 0.01) {
+          rv.group.visible = false;
+        } else {
+          rv.group.visible = true;
+          rv.mat.opacity = 0.28 + 0.68 * t;
+          rv.group.rotation.y += dt * (4 + t * 28);
+        }
       }
 
       // Animate buzzer acoustic ripples
