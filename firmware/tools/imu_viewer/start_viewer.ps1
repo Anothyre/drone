@@ -29,16 +29,27 @@ if ($LASTEXITCODE -ne 0) {
     & $py -m pip install --user pyserial
 }
 
-# 3) Pick the serial port unless running the demo
+# 3) Pick the serial port automatically if a single ESP/USB port is present
 $args2 = @("$here\server.py", "--http-port", $HttpPort)
 if ($Mock) {
     $args2 += "--mock"
 } else {
     if (-not $Port) {
-        Write-Host "Verfuegbare COM-Ports:"
-        & $py -c "import serial.tools.list_ports as p; [print(' ', x.device, '-', x.description) for x in p.comports()]"
-        $Port = Read-Host "COM-Port eingeben (z.B. COM10)"
+        $detected = & $py -c "import serial.tools.list_ports as p; ps = list(p.comports()); esp = [x for x in ps if x.vid == 0x303A]; usb = [x for x in ps if x.vid is not None]; print(esp[0].device if len(esp) == 1 else (usb[0].device if len(usb) == 1 else ''))"
+        if ($detected) {
+            $Port = $detected.Trim()
+            Write-Host "Board automatisch erkannt: $Port" -ForegroundColor Cyan
+        } else {
+            Write-Host "Verfuegbare COM-Ports:"
+            & $py -c "import serial.tools.list_ports as p; [print(' ', x.device, '-', x.description) for x in p.comports()]"
+            while (-not $Port) {
+                $Port = (Read-Host "COM-Port eingeben (z.B. COM10 oder 10)").Trim()
+            }
+        }
     }
+    $Port = $Port.Trim()
+    if ($Port -match '^\d+$') { $Port = "COM$Port" }
+    elseif ($Port -match '^com(\d+)$') { $Port = "COM$($Matches[1])" }
     $args2 += @("--port", $Port)
 }
 

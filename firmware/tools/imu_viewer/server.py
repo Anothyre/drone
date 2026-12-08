@@ -785,6 +785,15 @@ def make_handler(hub: TelemetryHub, board_json_bytes: bytes | None, board_stl_by
     return ImuViewerHandler
 
 
+def normalize_serial_port(port: str) -> str:
+    p = port.strip()
+    if p.isdigit():
+        return f"COM{p}"
+    if p.lower().startswith("com") and p[3:].isdigit():
+        return f"COM{p[3:]}"
+    return p
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Live 3D V3 Flight Controller Digital Twin server")
     parser.add_argument("--port", default="COM10", help="Serial port (default: COM10)")
@@ -792,6 +801,7 @@ def main() -> int:
     parser.add_argument("--http-port", type=int, default=8765, help="HTTP server port (default: 8765)")
     parser.add_argument("--mock", action="store_true", help="Run full synthetic V3 hardware demo")
     args = parser.parse_args()
+    args.port = normalize_serial_port(args.port)
 
     if not INDEX_PATH.is_file():
         print(f"Missing {INDEX_PATH}", file=sys.stderr)
