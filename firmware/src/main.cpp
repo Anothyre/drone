@@ -1,7 +1,10 @@
 #include <Arduino.h>
+#include <WiFi.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "board_v3.h"
 #include "motors.h"
@@ -13,7 +16,56 @@ SensorHub sensors;
 MotorBank motors;
 bool stream_enabled = true;
 uint32_t next_stream_us = 0;
+uint32_t stream_tick = 0;
 float bench_throttle = 0.10f;  // 10% (1100 us) default bench pulse.
+
+uint8_t led_mask = 0x01;
+bool heartbeat_auto = true;
+bool wifi_enabled = false;
+
+bool in_bang_cmd = false;
+char bang_buf[48] = {};
+size_t bang_len = 0;
+uint32_t bang_start_ms = 0;
+
+void setLedBit(uint8_t idx, bool on) {
+    if (idx >= 7) {
+        return;
+    }
+    digitalWrite(board_v3::LED_PINS[idx], on ? HIGH : LOW);
+    if (on) {
+        led_mask |= static_cast<uint8_t>(1U << idx);
+    } else {
+        led_mask &= static_cast<uint8_t>(~(1U << idx));
+    }
+}
+
+void syncMotorLeds() {
+    setLedBit(1, motors.isArmed() || motors.isCalibrating());
+    setLedBit(2, motors.isCalibrating());
+}
+
+void setWifiAp(bool enable) {
+    if (enable) {
+        WiFi.mode(WIFI_AP);
+        if (WiFi.softAP("Drone-V3-FC")) {
+            wifi_enabled = true;
+            setLedBit(5, true);
+            Serial.printf("[CMD] wifi=ON ip=%s\n", WiFi.softAPIP().toString().c_str());
+        } else {
+            wifi_enabled = false;
+            setLedBit(5, false);
+            WiFi.mode(WIFI_OFF);
+            Serial.println("[CMD] wifi=OFF");
+        }
+    } else {
+        WiFi.softAPdisconnect(true);
+        WiFi.mode(WIFI_OFF);
+        wifi_enabled = false;
+        setLedBit(5, false);
+        Serial.println("[CMD] wifi=OFF");
+    }
+}
 
 void lockSafeOutputs() {
     // Keep ESC PWM pins strictly LOW before LEDC attaches 1000 us idle signal.
@@ -37,17 +89,24 @@ void lockSafeOutputs() {
         pinMode(pin, OUTPUT);
         digitalWrite(pin, LOW);
     }
+    led_mask = 0;
 }
 
 void runLedSweep(uint32_t step_ms = 35) {
+    const uint8_t saved_mask = led_mask;
     for (uint8_t pin : board_v3::LED_PINS) {
         digitalWrite(pin, HIGH);
         delay(step_ms);
         digitalWrite(pin, LOW);
     }
-    digitalWrite(board_v3::PIN_LED_HEARTBEAT, HIGH);
-    digitalWrite(board_v3::PIN_LED_ARMED, (motors.isArmed() || motors.isCalibrating()) ? HIGH : LOW);
-    digitalWrite(board_v3::PIN_LED_ERROR, motors.isCalibrating() ? HIGH : LOW);
+    for (uint8_t i = 0; i < 7; ++i) {
+        setLedBit(i, (saved_mask & (1U << i)) != 0);
+    }
+    if (heartbeat_auto) {
+        setLedBit(0, true);
+    }
+    setLedBit(5, wifi_enabled);
+    syncMotorLeds();
 }
 
 void runBuzzerChirp() {
@@ -116,17 +175,61 @@ void runGpio0RcProbe() {
 
 void emitViewerStream() {
     const ImuData &imu = sensors.imu();
-    if (!imu.valid) {
-        return;
+    const unsigned long now_ms = static_cast<unsigned long>(millis());
+
+    // 50 Hz IMU stream consumed by firmware/tools/imu_viewer/server.py.
+    if (imu.valid) {
+        Serial.printf("IMU,%lu,%.5f,%.5f,%.5f,%.5f,%.2f,%.2f,%.2f,%s,%02X,%lu\n",
+                      static_cast<unsigned long>(imu.timestamp_ms),
+                      imu.qw, imu.qx, imu.qy, imu.qz,
+                      imu.gyro_x_dps, imu.gyro_y_dps, imu.gyro_z_dps,
+                      imu.using_mag ? "NDOF" : "IMU",
+                      imu.calib_raw,
+                      static_cast<unsigned long>(imu.overrun_count));
     }
-    // 50 Hz CSV consumed by firmware/tools/imu_viewer/server.py.
-    Serial.printf("IMU,%lu,%.5f,%.5f,%.5f,%.5f,%.2f,%.2f,%.2f,%s,%02X,%lu\n",
-                  static_cast<unsigned long>(imu.timestamp_ms),
-                  imu.qw, imu.qx, imu.qy, imu.qz,
-                  imu.gyro_x_dps, imu.gyro_y_dps, imu.gyro_z_dps,
-                  imu.using_mag ? "NDOF" : "IMU",
-                  imu.calib_raw,
-                  static_cast<unsigned long>(imu.overrun_count));
+
+    // 10 Hz native ENV, MOT, and MAG streams.
+    if ((stream_tick % 5) == 0) {
+        const BaroData &baro = sensors.baro();
+        const PowerData &power = sensors.power();
+        Serial.printf("ENV,%lu,%.2f,%.2f,%.2f,%.2f,%u,%u,%u\n",
+                      now_ms,
+                      baro.valid ? (baro.pressure_hpa * 100.0f) : 0.0f,
+                      baro.valid ? baro.temp_c : 0.0f,
+                      power.batt_v,
+                      power.curr_a,
+                      static_cast<unsigned>(led_mask),
+                      wifi_enabled ? 1U : 0U,
+                      motors.isArmed() ? 1U : 0U);
+        Serial.printf("MOT,%lu,%u,%u,%u,%u\n",
+                      now_ms,
+                      motors.pulseUs(0),
+                      motors.pulseUs(1),
+                      motors.pulseUs(2),
+                      motors.pulseUs(3));
+        if (imu.valid) {
+            Serial.printf("MAG,%lu,%.2f,%.2f,%.2f\n",
+                          static_cast<unsigned long>(imu.timestamp_ms),
+                          imu.mag_x_ut,
+                          imu.mag_y_ut,
+                          imu.mag_z_ut);
+        }
+    }
+
+    // 2 Hz native GPS stream.
+    if ((stream_tick % 25) == 0) {
+        const GpsData &gps = sensors.gps();
+        Serial.printf("GPS,%lu,%u,%u,%u,%.6f,%.6f,%.1f\n",
+                      now_ms,
+                      gps.detected ? 1U : 0U,
+                      gps.has_fix ? 3U : 0U,
+                      static_cast<unsigned>(gps.satellites),
+                      gps.lat_deg,
+                      gps.lon_deg,
+                      gps.altitude_m);
+    }
+
+    ++stream_tick;
 }
 
 void handleBenchMotorPulse(uint8_t motor_idx) {
@@ -168,6 +271,7 @@ void handleSerialCommand(int ch) {
         case 'X':
         case '0':
             motors.disarm();
+            syncMotorLeds();
             Serial.println("[MOTOR] KILL -> DISARMED (1000 us)");
             break;
         case 'A':
@@ -176,6 +280,7 @@ void handleSerialCommand(int ch) {
                 break;
             }
             motors.arm();
+            syncMotorLeds();
             Serial.println("[MOTOR] ARMED (bench cap 20%, 1000 us idle)");
             break;
         case 'C': {
@@ -183,10 +288,12 @@ void handleSerialCommand(int ch) {
             const float batt_v = sensors.power().batt_v;
             if (batt_v >= 2.0f) {
                 motors.disarm();
+                syncMotorLeds();
                 Serial.printf("[MOTOR] CAL REFUSED: disconnect battery first! (batt=%.2f V)\n", batt_v);
                 break;
             }
             motors.startCalibration(false);
+            syncMotorLeds();
             Serial.println("[MOTOR] CAL_HIGH (2000 us on M1-M4) -> Plug battery NOW, wait for 2 beeps, then press SPACE!");
             break;
         }
@@ -245,16 +352,115 @@ void handleSerialCommand(int ch) {
         case 'r':
         case 'R':
             motors.disarm();
+            syncMotorLeds();
             Serial.printf("[CMD] imu_reinit=%s\n", sensors.reinitImu() ? "OK" : "FAILED");
             sensors.printReport(Serial);
             break;
         case 'g':
         case 'G':
             motors.disarm();
+            syncMotorLeds();
             runGpio0RcProbe();
             break;
         default:
             break;
+    }
+}
+
+void handleBangCommand(const char *line) {
+    if (strcmp(line, "STOP") == 0) {
+        motors.disarm();
+        syncMotorLeds();
+        Serial.println("[CMD] STOP");
+        return;
+    }
+    if (strncmp(line, "ARM ", 4) == 0) {
+        const int val = atoi(line + 4);
+        if (val != 0) {
+            if (motors.isCalibrating()) {
+                Serial.println("[CMD] armed=REFUSED");
+                return;
+            }
+            motors.arm();
+            syncMotorLeds();
+            Serial.println("[CMD] armed=1");
+        } else {
+            motors.disarm();
+            syncMotorLeds();
+            Serial.println("[CMD] armed=0");
+        }
+        return;
+    }
+    if (strncmp(line, "MOT ", 4) == 0) {
+        const char *args = line + 4;
+        if (strncmp(args, "ALL ", 4) == 0) {
+            char *endp = nullptr;
+            const long raw_us = strtol(args + 4, &endp, 10);
+            if (endp == args + 4) {
+                Serial.println("[CMD] mot REFUSED");
+                return;
+            }
+            long clamped = raw_us;
+            if (clamped < MotorBank::PWM_MIN_US) clamped = MotorBank::PWM_MIN_US;
+            if (clamped > MotorBank::VIEWER_BENCH_MAX_US) clamped = MotorBank::VIEWER_BENCH_MAX_US;
+            const uint16_t us = static_cast<uint16_t>(clamped);
+            if (motors.setBenchAllUs(us)) {
+                Serial.printf("[CMD] mot ALL=%u\n", static_cast<unsigned>(us));
+            } else {
+                Serial.println("[CMD] mot REFUSED");
+            }
+            return;
+        }
+        char *endp = nullptr;
+        const long ch = strtol(args, &endp, 10);
+        if (endp == args || ch < 1 || ch > 4) {
+            Serial.println("[CMD] mot REFUSED");
+            return;
+        }
+        char *endp2 = nullptr;
+        const long raw_us = strtol(endp, &endp2, 10);
+        if (endp2 == endp) {
+            Serial.println("[CMD] mot REFUSED");
+            return;
+        }
+        long clamped = raw_us;
+        if (clamped < MotorBank::PWM_MIN_US) clamped = MotorBank::PWM_MIN_US;
+        if (clamped > MotorBank::VIEWER_BENCH_MAX_US) clamped = MotorBank::VIEWER_BENCH_MAX_US;
+        const uint16_t us = static_cast<uint16_t>(clamped);
+        if (motors.setBenchChannelUs(static_cast<uint8_t>(ch - 1), us)) {
+            Serial.printf("[CMD] mot %u=%u\n", static_cast<unsigned>(ch), static_cast<unsigned>(us));
+        } else {
+            Serial.println("[CMD] mot REFUSED");
+        }
+        return;
+    }
+    if (strncmp(line, "LED ", 4) == 0) {
+        const char *args = line + 4;
+        if (strncmp(args, "ALL ", 4) == 0) {
+            const bool val = (atoi(args + 4) != 0);
+            heartbeat_auto = false;
+            for (uint8_t i = 0; i < 7; ++i) {
+                setLedBit(i, val);
+            }
+            Serial.printf("[CMD] led ALL=%d\n", val ? 1 : 0);
+            return;
+        }
+        char *endp = nullptr;
+        const long idx = strtol(args, &endp, 10);
+        if (endp == args || idx < 0 || idx > 6) {
+            return;
+        }
+        const bool val = (atoi(endp) != 0);
+        if (idx == 0) {
+            heartbeat_auto = false;
+        }
+        setLedBit(static_cast<uint8_t>(idx), val);
+        Serial.printf("[CMD] led %ld=%d\n", idx, val ? 1 : 0);
+        return;
+    }
+    if (strncmp(line, "WIFI ", 5) == 0) {
+        setWifiAp(atoi(line + 5) != 0);
+        return;
     }
 }
 
@@ -284,15 +490,50 @@ void loop() {
     if (millis() - last_blink >= 500) {
         last_blink = millis();
         led_on = !led_on;
-        digitalWrite(board_v3::PIN_LED_HEARTBEAT, led_on ? HIGH : LOW);
+        if (heartbeat_auto) {
+            setLedBit(0, led_on);
+        }
+    }
+
+    if (in_bang_cmd && (millis() - bang_start_ms >= 250)) {
+        in_bang_cmd = false;
+        bang_len = 0;
     }
 
     // Check serial commands first so emergency KILL reacts immediately.
     while (Serial.available() > 0) {
-        handleSerialCommand(Serial.read());
+        const int ch = Serial.read();
+        if (in_bang_cmd) {
+            if (ch == '\n' || ch == '\r') {
+                bang_buf[bang_len] = '\0';
+                in_bang_cmd = false;
+                bang_len = 0;
+                handleBangCommand(bang_buf);
+            } else if (bang_len + 1 < sizeof(bang_buf)) {
+                bang_buf[bang_len++] = static_cast<char>(ch);
+            } else {
+                in_bang_cmd = false;
+                bang_len = 0;
+            }
+            continue;
+        }
+        if (ch == '!') {
+            in_bang_cmd = true;
+            bang_len = 0;
+            bang_start_ms = millis();
+            continue;
+        }
+        if (ch == '\r' || ch == '\n') {
+            continue;
+        }
+        handleSerialCommand(ch);
     }
 
     motors.update();
+    if (motors.consumeWatchdogTriggered()) {
+        syncMotorLeds();
+        Serial.println("[CMD] watchdog=STOP");
+    }
     sensors.update();
 
     if (stream_enabled) {

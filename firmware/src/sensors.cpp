@@ -181,13 +181,13 @@ void SensorHub::tareAltitude() {
 }
 
 void SensorHub::updateImu() {
-    // Compact 20-byte burst (0x14..0x27): Gyro(6B) + Euler(6B) + Quaternion(8B).
-    uint8_t buf[20] = {};
-    Bno055Uart::Status st = imu_drv_.readRegs(Bno055Uart::REG_GYR_DATA_X_LSB, buf, sizeof(buf));
+    // 26-byte burst (0x0E..0x27): Mag(6B) + Gyro(6B) + Euler(6B) + Quaternion(8B).
+    uint8_t buf[26] = {};
+    Bno055Uart::Status st = imu_drv_.readRegs(Bno055Uart::REG_MAG_DATA_X_LSB, buf, sizeof(buf));
     if (st == Bno055Uart::Status::ERR_BUS_OVERRUN) {
         ++state_.imu.overrun_count;
         delay(1);
-        st = imu_drv_.readRegs(Bno055Uart::REG_GYR_DATA_X_LSB, buf, sizeof(buf));
+        st = imu_drv_.readRegs(Bno055Uart::REG_MAG_DATA_X_LSB, buf, sizeof(buf));
     }
     if (st != Bno055Uart::Status::OK) {
         return;
@@ -205,14 +205,22 @@ void SensorHub::updateImu() {
         }
     }
 
-    state_.imu.gyro_x_dps = readI16(buf + 0) / 16.0f;
-    state_.imu.gyro_y_dps = readI16(buf + 2) / 16.0f;
-    state_.imu.gyro_z_dps = readI16(buf + 4) / 16.0f;
+    const float mx = readI16(buf + 0) / 16.0f;
+    const float my = readI16(buf + 2) / 16.0f;
+    const float mz = readI16(buf + 4) / 16.0f;
+    state_.imu.mag_x_ut = mx;
+    state_.imu.mag_y_ut = my;
+    state_.imu.mag_z_ut = mz;
+    state_.imu.mag_norm_ut = sqrtf(mx * mx + my * my + mz * mz);
 
-    state_.imu.qw = readI16(buf + 12) / 16384.0f;
-    state_.imu.qx = readI16(buf + 14) / 16384.0f;
-    state_.imu.qy = readI16(buf + 16) / 16384.0f;
-    state_.imu.qz = readI16(buf + 18) / 16384.0f;
+    state_.imu.gyro_x_dps = readI16(buf + 6) / 16.0f;
+    state_.imu.gyro_y_dps = readI16(buf + 8) / 16.0f;
+    state_.imu.gyro_z_dps = readI16(buf + 10) / 16.0f;
+
+    state_.imu.qw = readI16(buf + 18) / 16384.0f;
+    state_.imu.qx = readI16(buf + 20) / 16384.0f;
+    state_.imu.qy = readI16(buf + 22) / 16384.0f;
+    state_.imu.qz = readI16(buf + 24) / 16384.0f;
 
     quatToEulerDeg(state_.imu.qw, state_.imu.qx, state_.imu.qy, state_.imu.qz,
                    state_.imu.roll_deg, state_.imu.pitch_deg, state_.imu.yaw_deg);
@@ -249,6 +257,7 @@ void SensorHub::updatePower() {
     state_.power.batt_adc_v = v_adc;
     state_.power.batt_v = v_adc * board_v3::BATT_DIVIDER_RATIO;
     state_.power.curr_sensor_v = static_cast<float>(curr_mv_sum) / (kSamples * 1000.0f);
+    state_.power.curr_a = state_.power.curr_sensor_v / board_v3::CURR_SENSE_V_PER_A;
     state_.power.on_battery = (state_.power.batt_v > 2.0f);
     state_.power.timestamp_ms = millis();
     state_.power.valid = true;
@@ -274,11 +283,12 @@ void SensorHub::quatToEulerDeg(float qw, float qx, float qy, float qz,
 
 void SensorHub::printReport(Stream &out) const {
     out.println("=== SENSORS_REPORT ===");
-    out.printf("[IMU]   valid=%s mode=%s R/P/Y=(%.1f, %.1f, %.1f) deg gyro=(%.2f, %.2f, %.2f) dps calib=%u/%u/%u/%u overruns=%lu\n",
+    out.printf("[IMU]   valid=%s mode=%s R/P/Y=(%.1f, %.1f, %.1f) deg gyro=(%.2f, %.2f, %.2f) dps mag=(%.1f, %.1f, %.1f) uT |B|=%.1f calib=%u/%u/%u/%u overruns=%lu\n",
                state_.imu.valid ? "YES" : "NO",
                state_.imu.using_mag ? "NDOF" : "IMU",
                state_.imu.roll_deg, state_.imu.pitch_deg, state_.imu.yaw_deg,
                state_.imu.gyro_x_dps, state_.imu.gyro_y_dps, state_.imu.gyro_z_dps,
+               state_.imu.mag_x_ut, state_.imu.mag_y_ut, state_.imu.mag_z_ut, state_.imu.mag_norm_ut,
                state_.imu.calib_sys, state_.imu.calib_gyro, state_.imu.calib_accel, state_.imu.calib_mag,
                static_cast<unsigned long>(state_.imu.overrun_count));
     out.printf("[BARO]  valid=%s P=%.2f hPa T=%.2f C rel_alt=%.2f m (raw=%.2f m, ref=%.2f hPa)\n",

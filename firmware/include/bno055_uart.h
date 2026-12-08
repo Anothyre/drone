@@ -20,6 +20,7 @@ public:
     static constexpr uint8_t REG_SW_REV_ID_LSB = 0x04;
     static constexpr uint8_t REG_PAGE_ID = 0x07;
     static constexpr uint8_t REG_ACC_DATA_X_LSB = 0x08;
+    static constexpr uint8_t REG_MAG_DATA_X_LSB = 0x0E;
     static constexpr uint8_t REG_GYR_DATA_X_LSB = 0x14;
     static constexpr uint8_t REG_CALIB_STAT = 0x35;
     static constexpr uint8_t REG_SYS_STATUS = 0x39;

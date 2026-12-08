@@ -18,6 +18,8 @@ public:
     static constexpr uint32_t BENCH_PULSE_MAX_MS = 2000;
     static constexpr uint32_t RAMP_MS = 250;
     static constexpr uint32_t CAL_TIMEOUT_MS = 45000;
+    static constexpr uint16_t VIEWER_BENCH_MAX_US = 1250;
+    static constexpr uint32_t VIEWER_WATCHDOG_MS = 1500;
 
     void begin();
     void arm();
@@ -27,6 +29,11 @@ public:
 
     // Stage 2 bench API: spins one motor for at most 2.0 s (2.5 s hard limit) with soft ramp.
     bool startBenchPulse(uint8_t motor_idx, float throttle, uint32_t duration_ms = BENCH_PULSE_MAX_MS);
+
+    // 3D Viewer direct PWM bench API: clamped [1000..1250 us], auto-disarms after 1.5 s without refresh.
+    bool setBenchChannelUs(uint8_t motor_idx, uint16_t pulse_us);
+    bool setBenchAllUs(uint16_t pulse_us);
+    bool consumeWatchdogTriggered();
 
     // Stage 3 flight API: applies normalized [0.0 .. max_throttle] commands when armed.
     void setThrottle(float m1, float m2, float m3, float m4);
@@ -56,4 +63,8 @@ private:
     float pulse_target_throttle_ = 0.0f;
     uint32_t pulse_start_ms_ = 0;
     uint32_t pulse_duration_ms_ = 0;
+
+    bool viewer_cmd_active_ = false;
+    uint32_t viewer_last_cmd_ms_ = 0;
+    bool watchdog_tripped_ = false;
 };

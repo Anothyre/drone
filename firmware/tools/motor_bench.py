@@ -42,7 +42,7 @@ def reader_worker(ser: serial.Serial, stop_evt: threading.Event) -> None:
             raw_line, _, rest = buf.partition(b"\n")
             buf = bytearray(rest)
             line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line or line.startswith("IMU,"):
+            if not line or line.startswith(("IMU,", "ENV,", "MOT,", "MAG,", "GPS,")):
                 continue
             print(line)
 

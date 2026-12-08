@@ -16,6 +16,7 @@ constexpr uint8_t MOTOR_PINS[4] = {PIN_MOTOR_1, PIN_MOTOR_2, PIN_MOTOR_3, PIN_MO
 constexpr uint8_t PIN_BATT_ADC = 5;   // ADC1_CH4, 43k / 10k divider -> V_BATT = 5.3 * V_ADC
 constexpr uint8_t PIN_CURR_ADC = 6;   // ADC1_CH5, INA195 100 V/V output
 constexpr float BATT_DIVIDER_RATIO = 6.695f;  // Calibrated on V3 board: 15.80 V DMM / 2.360 V ADC (raw=2839); schematic nominal 43k/10k = 5.3f.
+constexpr float CURR_SENSE_V_PER_A = 0.1f;  // INA195 (100 V/V) assuming 1 mOhm external shunt; calibrate under known load.
 
 // BNO055 IMU (UART mode, shared UART0 pins on V3 PCB).
 constexpr uint8_t PIN_IMU_RESET = 7;   // Active-low ~RESET

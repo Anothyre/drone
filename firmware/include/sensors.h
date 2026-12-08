@@ -25,6 +25,10 @@ struct ImuData {
     float gyro_x_dps = 0.0f;
     float gyro_y_dps = 0.0f;
     float gyro_z_dps = 0.0f;
+    float mag_x_ut = 0.0f;
+    float mag_y_ut = 0.0f;
+    float mag_z_ut = 0.0f;
+    float mag_norm_ut = 0.0f;
     uint8_t calib_sys = 0;
     uint8_t calib_gyro = 0;
     uint8_t calib_accel = 0;
@@ -56,6 +60,7 @@ struct PowerData {
     float batt_adc_v = 0.0f;
     float batt_v = 0.0f;
     float curr_sensor_v = 0.0f;
+    float curr_a = 0.0f;
     bool on_battery = false; // True when batt_v > 2.0 V (vs. USB-only).
 };
 
