@@ -234,18 +234,22 @@ void SensorHub::updateBaro() {
 }
 
 void SensorHub::updatePower() {
+    uint32_t batt_raw_sum = 0;
     uint32_t batt_mv_sum = 0;
     uint32_t curr_mv_sum = 0;
     constexpr int kSamples = 16;
     for (int i = 0; i < kSamples; ++i) {
+        batt_raw_sum += analogRead(board_v3::PIN_BATT_ADC);
         batt_mv_sum += analogReadMilliVolts(board_v3::PIN_BATT_ADC);
         curr_mv_sum += analogReadMilliVolts(board_v3::PIN_CURR_ADC);
     }
 
     const float v_adc = static_cast<float>(batt_mv_sum) / (kSamples * 1000.0f);
+    state_.power.batt_raw_adc = static_cast<uint16_t>(batt_raw_sum / kSamples);
+    state_.power.batt_adc_v = v_adc;
     state_.power.batt_v = v_adc * board_v3::BATT_DIVIDER_RATIO;
     state_.power.curr_sensor_v = static_cast<float>(curr_mv_sum) / (kSamples * 1000.0f);
-    state_.power.on_battery = (state_.power.batt_v > 6.0f);
+    state_.power.on_battery = (state_.power.batt_v > 2.0f);
     state_.power.timestamp_ms = millis();
     state_.power.valid = true;
 }
@@ -281,9 +285,11 @@ void SensorHub::printReport(Stream &out) const {
                state_.baro.valid ? "YES" : "NO",
                state_.baro.pressure_hpa, state_.baro.temp_c,
                state_.baro.altitude_m, state_.baro.raw_altitude_m, ref_pressure_hpa_);
-    out.printf("[POWER] valid=%s batt=%.2f V curr_sense=%.3f V source=%s\n",
+    out.printf("[POWER] valid=%s batt=%.2f V (v_adc=%.3f V, raw_adc=%u) curr_sense=%.3f V source=%s\n",
                state_.power.valid ? "YES" : "NO",
-               state_.power.batt_v, state_.power.curr_sensor_v,
+               state_.power.batt_v, state_.power.batt_adc_v,
+               static_cast<unsigned>(state_.power.batt_raw_adc),
+               state_.power.curr_sensor_v,
                state_.power.on_battery ? "BATTERY" : "USB_ONLY");
     out.printf("[GPS]   detected=%s fix=%s sats=%u qual=%u bytes_rx=%lu nmea_ok=%lu baud=%lu swapped=%s lat=%.6f lon=%.6f alt=%.1f m last=\"%s\"\n",
                state_.gps.detected ? "YES" : "NO",

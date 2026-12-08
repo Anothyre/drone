@@ -1,18 +1,22 @@
 #include <Arduino.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <math.h>
 
 #include "board_v3.h"
+#include "motors.h"
 #include "sensors.h"
 
 namespace {
 
 SensorHub sensors;
+MotorBank motors;
 bool stream_enabled = true;
 uint32_t next_stream_us = 0;
+float bench_throttle = 0.10f;  // 10% (1100 us) default bench pulse.
 
 void lockSafeOutputs() {
-    // Keep ESC PWM pins strictly LOW while bench-testing without propellers/battery.
+    // Keep ESC PWM pins strictly LOW before LEDC attaches 1000 us idle signal.
     for (uint8_t pin : board_v3::MOTOR_PINS) {
         pinMode(pin, OUTPUT);
         digitalWrite(pin, LOW);
@@ -42,6 +46,8 @@ void runLedSweep(uint32_t step_ms = 35) {
         digitalWrite(pin, LOW);
     }
     digitalWrite(board_v3::PIN_LED_HEARTBEAT, HIGH);
+    digitalWrite(board_v3::PIN_LED_ARMED, (motors.isArmed() || motors.isCalibrating()) ? HIGH : LOW);
+    digitalWrite(board_v3::PIN_LED_ERROR, motors.isCalibrating() ? HIGH : LOW);
 }
 
 void runBuzzerChirp() {
@@ -123,11 +129,89 @@ void emitViewerStream() {
                   static_cast<unsigned long>(imu.overrun_count));
 }
 
+void handleBenchMotorPulse(uint8_t motor_idx) {
+    if (motors.isCalibrating()) {
+        Serial.printf("[MOTOR] REFUSED M%u: calibration active (press SPACE)\n",
+                      static_cast<unsigned>(motor_idx + 1));
+        return;
+    }
+    if (!motors.isArmed()) {
+        Serial.printf("[MOTOR] REFUSED M%u: system is DISARMED (send 'A' to arm)\n",
+                      static_cast<unsigned>(motor_idx + 1));
+        return;
+    }
+    const bool ok = motors.startBenchPulse(motor_idx, bench_throttle, MotorBank::BENCH_PULSE_MAX_MS);
+    const unsigned pct = static_cast<unsigned>(lroundf(bench_throttle * 100.0f));
+    const unsigned us = static_cast<unsigned>(lroundf(1000.0f + bench_throttle * 1000.0f));
+    Serial.printf("[MOTOR] %s M%u pulse %u%% (%u us, %lums)\n",
+                  ok ? "START" : "REFUSED",
+                  static_cast<unsigned>(motor_idx + 1),
+                  pct, us,
+                  static_cast<unsigned long>(MotorBank::BENCH_PULSE_MAX_MS));
+}
+
+void adjustBenchThrottle(float delta) {
+    bench_throttle += delta;
+    if (bench_throttle < 0.06f) bench_throttle = 0.06f;
+    if (bench_throttle > MotorBank::BENCH_MAX_THROTTLE) {
+        bench_throttle = MotorBank::BENCH_MAX_THROTTLE;
+    }
+    const unsigned pct = static_cast<unsigned>(lroundf(bench_throttle * 100.0f));
+    const unsigned us = static_cast<unsigned>(lroundf(1000.0f + bench_throttle * 1000.0f));
+    Serial.printf("[MOTOR] bench_throttle=%u%% (%u us)\n", pct, us);
+}
+
 void handleSerialCommand(int ch) {
     switch (ch) {
-        case 'a':
+        case ' ':
+        case 'x':
+        case 'X':
+        case '0':
+            motors.disarm();
+            Serial.println("[MOTOR] KILL -> DISARMED (1000 us)");
+            break;
         case 'A':
+            if (motors.isCalibrating()) {
+                Serial.println("[MOTOR] REFUSED ARM: calibration active (press SPACE)");
+                break;
+            }
+            motors.arm();
+            Serial.println("[MOTOR] ARMED (bench cap 20%, 1000 us idle)");
+            break;
+        case 'C': {
+            sensors.refreshPower();
+            const float batt_v = sensors.power().batt_v;
+            if (batt_v >= 2.0f) {
+                motors.disarm();
+                Serial.printf("[MOTOR] CAL REFUSED: disconnect battery first! (batt=%.2f V)\n", batt_v);
+                break;
+            }
+            motors.startCalibration(false);
+            Serial.println("[MOTOR] CAL_HIGH (2000 us on M1-M4) -> Plug battery NOW, wait for 2 beeps, then press SPACE!");
+            break;
+        }
+        case '1':
+        case '2':
+        case '3':
+        case '4':
+            handleBenchMotorPulse(static_cast<uint8_t>(ch - '1'));
+            break;
+        case '+':
+        case '=':
+            adjustBenchThrottle(0.02f);
+            break;
+        case '-':
+        case '_':
+            adjustBenchThrottle(-0.02f);
+            break;
+        case 'm':
+        case 'M':
+            motors.printStatus(Serial);
+            break;
+        case 'a':
+            sensors.refreshPower();
             sensors.printReport(Serial);
+            motors.printStatus(Serial);
             break;
         case 'i':
         case 'I':
@@ -160,11 +244,13 @@ void handleSerialCommand(int ch) {
             break;
         case 'r':
         case 'R':
+            motors.disarm();
             Serial.printf("[CMD] imu_reinit=%s\n", sensors.reinitImu() ? "OK" : "FAILED");
             sensors.printReport(Serial);
             break;
         case 'g':
         case 'G':
+            motors.disarm();
             runGpio0RcProbe();
             break;
         default:
@@ -176,6 +262,7 @@ void handleSerialCommand(int ch) {
 
 void setup() {
     lockSafeOutputs();
+    motors.begin();
     Serial.begin(115200);
 
     const uint32_t t0 = millis();
@@ -187,6 +274,7 @@ void setup() {
     runLedSweep(35);
     sensors.begin();
     sensors.printReport(Serial);
+    motors.printStatus(Serial);
     next_stream_us = micros();
 }
 
@@ -199,12 +287,13 @@ void loop() {
         digitalWrite(board_v3::PIN_LED_HEARTBEAT, led_on ? HIGH : LOW);
     }
 
-    // Keep all sensors updated (IMU 100 Hz, Baro 10 Hz, ADC 2 Hz, GPS continuous).
-    sensors.update();
-
+    // Check serial commands first so emergency KILL reacts immediately.
     while (Serial.available() > 0) {
         handleSerialCommand(Serial.read());
     }
+
+    motors.update();
+    sensors.update();
 
     if (stream_enabled) {
         const uint32_t now_us = micros();

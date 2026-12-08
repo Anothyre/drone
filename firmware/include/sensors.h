@@ -52,9 +52,11 @@ struct BaroData {
 struct PowerData {
     bool valid = false;
     uint32_t timestamp_ms = 0;
+    uint16_t batt_raw_adc = 0;
+    float batt_adc_v = 0.0f;
     float batt_v = 0.0f;
     float curr_sensor_v = 0.0f;
-    bool on_battery = false; // True when batt_v > 6.0 V (vs. USB-only).
+    bool on_battery = false; // True when batt_v > 2.0 V (vs. USB-only).
 };
 
 /**
@@ -85,6 +87,7 @@ public:
     bool setImuUseMag(bool enable_mag);
     bool reinitImu();
     void tareAltitude();
+    void refreshPower() { updatePower(); }
     void printReport(Stream &out) const;
 
 private:
