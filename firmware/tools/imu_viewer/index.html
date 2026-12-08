@@ -253,6 +253,48 @@
       background: rgba(255, 255, 255, 0.11);
       color: #fff;
     }
+    .dock-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      color: var(--muted);
+      cursor: pointer;
+      white-space: nowrap;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      transition: border-color 0.15s, color 0.15s, background 0.15s;
+    }
+    .dock-check:hover {
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--ink);
+    }
+    .dock-check input {
+      accent-color: var(--signal);
+      cursor: pointer;
+      margin: 0;
+    }
+    .dock-check.hint-pulse {
+      border-color: rgba(245, 158, 11, 0.75);
+      color: #fff;
+      background: rgba(245, 158, 11, 0.14);
+    }
+    button:disabled {
+      opacity: 0.38;
+      cursor: default;
+    }
+    button:disabled:hover {
+      background: transparent;
+    }
+    button.arm-danger {
+      background: rgba(239, 68, 68, 0.2);
+      border-color: rgba(239, 68, 68, 0.75);
+      color: #fff;
+    }
+    button.arm-danger:hover {
+      background: rgba(239, 68, 68, 0.3);
+    }
     button.subtle-border {
       border-color: var(--border);
     }
@@ -306,7 +348,7 @@
       grid-template-columns: 1fr 1fr;
       gap: 5px;
     }
-    .led-btn {
+    .led-chip {
       display: flex;
       align-items: center;
       gap: 7px;
@@ -314,11 +356,12 @@
       border: 1px solid var(--border);
       border-radius: 5px;
       font-size: 11.5px;
-      text-align: left;
+      color: var(--muted);
       background: rgba(255, 255, 255, 0.02);
     }
-    .led-btn.on {
+    .led-chip.on {
       border-color: rgba(255, 255, 255, 0.24);
+      color: var(--ink);
       background: rgba(255, 255, 255, 0.06);
     }
     .led-pip {
@@ -542,6 +585,10 @@
     <button id="btn-ledseq" type="button">LED-Test</button>
     <button id="btn-wifi" type="button">WLAN AP</button>
     <span class="dock-sep"></span>
+    <label id="lbl-props-off" class="dock-check" title="Bestätigung: Propeller demontiert"><input type="checkbox" id="chk-props-off" /> Props Off</label>
+    <button id="btn-arm" type="button" disabled>Arm</button>
+    <span class="dock-sep"></span>
+    <button id="btn-rec" type="button" title="Telemetrie aufnehmen und als CSV speichern">Rec CSV</button>
     <button id="btn-lift" class="active" type="button">Baro-Lift</button>
     <button id="btn-drawer" type="button">Inspektor</button>
   </nav>
@@ -549,20 +596,11 @@
   <aside id="drawer">
     <div class="d-head">
       <span class="d-title">Board-Inspektor</span>
-      <span style="display:flex;gap:4px;align-items:center;">
-        <button id="btn-report" type="button" style="padding:2px 7px;font-size:11px;color:var(--muted);border-color:var(--border);">Report</button>
-        <button id="btn-drawer-close" type="button" style="padding:2px 6px;color:var(--muted);">×</button>
-      </span>
+      <button id="btn-drawer-close" type="button" style="padding:2px 6px;color:var(--muted);">×</button>
     </div>
 
     <div class="d-section">
-      <div class="d-section-title">
-        <span>Status-LEDs</span>
-        <span style="display:flex;gap:6px;">
-          <button id="btn-leds-on" type="button" style="padding:2px 6px;font-size:11px;color:var(--muted);">Alle an</button>
-          <button id="btn-leds-off" type="button" style="padding:2px 6px;font-size:11px;color:var(--muted);">Aus</button>
-        </span>
-      </div>
+      <div class="d-section-title"><span>Status-LEDs</span></div>
       <div class="led-list" id="led-list"></div>
     </div>
 
@@ -612,38 +650,12 @@
     </div>
 
     <div class="d-section">
-      <div class="d-section-title"><span>Motor-Prüfstand</span><span class="mono" id="mot-state-lbl" style="font-size:10.5px;">Disarmed</span></div>
-      <div class="mot-panel">
-        <label class="props-check"><input type="checkbox" id="chk-props-off" /> Propeller demontiert (Props Off)</label>
-        <div class="mot-actions">
-          <button id="btn-arm" type="button" disabled>Arm</button>
-          <button id="btn-mot-stop" type="button">Stop</button>
-        </div>
-        <div class="mot-row">
-          <span class="k">Master</span>
-          <input id="mot-master" type="range" min="1000" max="1250" step="5" value="1000" disabled />
-          <span class="mono" id="mot-master-val">1000</span>
-        </div>
-        <div class="mot-row">
-          <span class="k">M1</span>
-          <input id="mot-s1" type="range" min="1000" max="1250" step="5" value="1000" disabled />
-          <span class="mono" id="m1-val">1000</span>
-        </div>
-        <div class="mot-row">
-          <span class="k">M2</span>
-          <input id="mot-s2" type="range" min="1000" max="1250" step="5" value="1000" disabled />
-          <span class="mono" id="m2-val">1000</span>
-        </div>
-        <div class="mot-row">
-          <span class="k">M3</span>
-          <input id="mot-s3" type="range" min="1000" max="1250" step="5" value="1000" disabled />
-          <span class="mono" id="m3-val">1000</span>
-        </div>
-        <div class="mot-row">
-          <span class="k">M4</span>
-          <input id="mot-s4" type="range" min="1000" max="1250" step="5" value="1000" disabled />
-          <span class="mono" id="m4-val">1000</span>
-        </div>
+      <div class="d-section-title"><span>Motor-Ausgänge</span><span class="mono" id="mot-state-lbl" style="font-size:10.5px;">Disarmed</span></div>
+      <div class="kv-list">
+        <div class="kv-row"><span class="k">Motor 1</span><span class="mono" id="m1-val">1000 µs</span></div>
+        <div class="kv-row"><span class="k">Motor 2</span><span class="mono" id="m2-val">1000 µs</span></div>
+        <div class="kv-row"><span class="k">Motor 3</span><span class="mono" id="m3-val">1000 µs</span></div>
+        <div class="kv-row"><span class="k">Motor 4</span><span class="mono" id="m4-val">1000 µs</span></div>
       </div>
     </div>
 
@@ -674,6 +686,11 @@
       { bit: 6, ref: 'D19', name: 'Video', color: '#e2e8f0', hex: 0xe2e8f0 },
     ];
     const LED_BY_REF = new Map(LED_META.map((l) => [l.ref, l]));
+    const POWER_LED_REFS = new Map([
+      ['D4', '+3V3 Power'],
+      ['D5', '+5V Power'],
+      ['D15', 'USB-C VBUS'],
+    ]);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0c0f13);
@@ -727,6 +744,7 @@
     // Interactive scene handles
     const interactiveTargets = [];
     const ledMaterials = new Map();
+    const powerLedMaterials = [];
     const motorVisuals = new Map();
     let antennaMat = null;
     const activeRipples = [];
@@ -863,6 +881,8 @@
     function componentInfo(c) {
       const led = LED_BY_REF.get(c.ref);
       if (led) return { title: `${c.ref} · ${led.name}`, kind: 'led', bit: led.bit, clickable: true };
+      const pwrLed = POWER_LED_REFS.get(c.ref);
+      if (pwrLed) return { title: `${c.ref} · ${pwrLed}`, kind: 'pwr_led', clickable: false };
       const map = {
         U6: { title: 'U6 · ESP32-S3-MINI-1', kind: 'esp32', clickable: true },
         U5: { title: 'U5 · BNO055 IMU', kind: 'bno055', clickable: false },
@@ -872,9 +892,14 @@
         J3: { title: 'J3 · MicroSD (Erratum)', kind: 'usd', clickable: false },
         GPS: { title: 'GPS · NEO-8M UART', kind: 'gps', clickable: false },
         'USB-C': { title: 'USB-C · Serial / JTAG', kind: 'usbc', clickable: false },
+        SW1: { title: 'SW1 · BOOT Taster', kind: 'btn_ro', clickable: false },
+        SW2: { title: 'SW2 · RESET Taster', kind: 'btn_ro', clickable: false },
       };
       if (map[c.ref]) return map[c.ref];
-      if (c.ref.startsWith('Motor')) return { title: `${c.ref} · ESC PWM`, kind: 'motor', clickable: false };
+      if (c.ref.startsWith('Motor')) {
+        const ch = parseInt(c.ref.slice(5), 10);
+        if (ch >= 1 && ch <= 4) return { title: `${c.ref} · ESC PWM`, kind: 'motor', ch, clickable: true };
+      }
       return null;
     }
 
@@ -936,14 +961,15 @@
         addCyl(cx, 0.92, cy, 0.22, 0.22, 0.05, mats.darkMetal, 10);
       } else if (kind === 'button') {
         addBox(cx, 0.45, cy, 5.1, 0.9, 5.1, mats.white);
-        addCyl(cx, 1.2, cy, 1.35, 1.35, 0.8, mats.icBlack, 16);
+        hitMesh = addCyl(cx, 1.2, cy, 1.35, 1.35, 0.8, mats.icBlack, 16);
       } else if (kind === 'header') {
         const pins = Math.max(1, Math.round(h / 2.54));
-        hitMesh = addBox(cx, 1.25, cy, 2.54, 2.5, pins * 2.54, mats.icBlack);
+        const baseMesh = addBox(cx, 1.25, cy, 2.54, 2.5, pins * 2.54, mats.icBlack);
         for (let i = 0; i < pins; i++) {
           addBox(0, 4.25, i * 2.54, 0.64, 8.5, 0.64, mats.gold);
         }
         if (c.ref.startsWith('Motor')) {
+          hitMesh = addBox(cx, 4.5, cy, 4.2, 9.0, pins * 2.54 + 1.4, mats.hitInvisible);
           const mIdx = parseInt(c.ref.slice(5), 10) - 1;
           if (mIdx >= 0 && mIdx <= 3) {
             const rotorGroup = new THREE.Group();
@@ -963,6 +989,8 @@
             group.add(rotorGroup);
             motorVisuals.set(mIdx, { group: rotorGroup, mat: rMat });
           }
+        } else {
+          hitMesh = baseMesh;
         }
       } else if (kind === 'cap_rad') {
         const r = Math.min(w, h) * 0.5;
@@ -972,7 +1000,8 @@
         addCyl(cx + 1.27, 3.0, cy, 2.2, 2.2, 4.5, mats.icBlack, 14);
       } else if (kind === 'led') {
         const ledMeta = LED_BY_REF.get(c.ref);
-        const ledColor = ledMeta ? ledMeta.hex : 0x22c55e;
+        const isPwrLed = !ledMeta && POWER_LED_REFS.has(c.ref);
+        const ledColor = ledMeta ? ledMeta.hex : (isPwrLed ? 0xf59e0b : 0x22c55e);
         const lensMat = new THREE.MeshStandardMaterial({
           color: 0x334155,
           roughness: 0.25,
@@ -984,6 +1013,8 @@
         hitMesh = addBox(cx, 0.72, cy, w * 0.62, 0.34, h * 0.85, lensMat);
         if (ledMeta) {
           ledMaterials.set(ledMeta.bit, { mat: lensMat, hex: ledColor });
+        } else if (isPwrLed) {
+          powerLedMaterials.push({ mat: lensMat, hex: ledColor });
         }
       } else if (kind === 'fuse') {
         addBox(cx, 0.45, cy, w * 0.78, 0.9, h, mats.fuseGreen);
@@ -1085,6 +1116,7 @@
           gold: new THREE.MeshStandardMaterial({ color: 0xd9b355, roughness: 0.25, metalness: 0.9 }),
           yellow: new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.42, metalness: 0.05 }),
           white: new THREE.MeshStandardMaterial({ color: 0xd8dee6, roughness: 0.5, metalness: 0.05 }),
+          hitInvisible: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
         };
 
         for (const c of data.components) {
@@ -1095,6 +1127,7 @@
         pcbGroup.scale.setScalar(scale);
         boardPivot.add(pcbGroup);
         boardLoaded = true;
+        applyPowerLeds(hwState.powered);
         loaderEl.style.display = 'none';
       } catch (err) {
         loaderEl.textContent = `Board-Fehler: ${err.message}`;
@@ -1106,6 +1139,7 @@
 
     // Live hardware state
     const hwState = {
+      powered: false,
       imuMode: 'IMU',
       ledMask: 0,
       wifiOn: false,
@@ -1123,6 +1157,16 @@
       armed: false,
       motors: [1000, 1000, 1000, 1000],
       magUt: 0,
+      mx: 0,
+      my: 0,
+      mz: 0,
+      err0x07: 0,
+      rollDeg: 0,
+      pitchDeg: 0,
+      yawDeg: 0,
+      gx: 0,
+      gy: 0,
+      gz: 0,
     };
 
     // Quaternion state (verified V3 BNO055 B.Cu mount)
@@ -1186,6 +1230,7 @@
     const btnBeep = document.getElementById('btn-beep');
     const btnLedSeq = document.getElementById('btn-ledseq');
     const btnWifi = document.getElementById('btn-wifi');
+    const btnRec = document.getElementById('btn-rec');
     const btnLift = document.getElementById('btn-lift');
     const btnDrawer = document.getElementById('btn-drawer');
     const drawerEl = document.getElementById('drawer');
@@ -1211,18 +1256,10 @@
     const spMag = document.getElementById('sp-mag');
     const spMagVal = document.getElementById('sp-mag-val');
 
+    const lblPropsOff = document.getElementById('lbl-props-off');
     const chkPropsOff = document.getElementById('chk-props-off');
     const btnArm = document.getElementById('btn-arm');
-    const btnMotStop = document.getElementById('btn-mot-stop');
     const motStateLbl = document.getElementById('mot-state-lbl');
-    const motMaster = document.getElementById('mot-master');
-    const motMasterVal = document.getElementById('mot-master-val');
-    const motSliders = [
-      document.getElementById('mot-s1'),
-      document.getElementById('mot-s2'),
-      document.getElementById('mot-s3'),
-      document.getElementById('mot-s4'),
-    ];
     const mEls = [
       document.getElementById('m1-val'),
       document.getElementById('m2-val'),
@@ -1230,20 +1267,22 @@
       document.getElementById('m4-val'),
     ];
 
-    // Build Inspector LED toggles
+    // Build read-only Inspector LED status chips
     const ledListEl = document.getElementById('led-list');
-    const ledButtons = new Map();
+    const ledChips = new Map();
     for (const l of LED_META) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'led-btn';
-      btn.innerHTML = `<span class="led-pip"></span><span>${l.ref} · ${l.name}</span>`;
-      btn.addEventListener('click', () => {
-        const isOn = Boolean(hwState.ledMask & (1 << l.bit));
-        sendCmd({ cmd: '!LED', idx: l.bit, val: isOn ? 0 : 1 });
-      });
-      ledListEl.appendChild(btn);
-      ledButtons.set(l.bit, { btn, pip: btn.querySelector('.led-pip'), color: l.color });
+      const chip = document.createElement('div');
+      chip.className = 'led-chip';
+      chip.innerHTML = `<span class="led-pip"></span><span>${l.ref} · ${l.name}</span>`;
+      ledListEl.appendChild(chip);
+      ledChips.set(l.bit, { chip, pip: chip.querySelector('.led-pip'), color: l.color });
+    }
+
+    function applyPowerLeds(on) {
+      for (const entry of powerLedMaterials) {
+        entry.mat.emissiveIntensity = on ? 1.55 : 0;
+        entry.mat.color.setHex(on ? entry.hex : 0x334155);
+      }
     }
 
     function applyLedMask(mask) {
@@ -1255,9 +1294,9 @@
           meshEntry.mat.emissiveIntensity = on ? 2.1 : 0;
           meshEntry.mat.color.setHex(on ? meshEntry.hex : 0x334155);
         }
-        const uiEntry = ledButtons.get(l.bit);
+        const uiEntry = ledChips.get(l.bit);
         if (uiEntry) {
-          uiEntry.btn.classList.toggle('on', on);
+          uiEntry.chip.classList.toggle('on', on);
           uiEntry.pip.style.background = on ? uiEntry.color : 'rgba(255,255,255,0.14)';
         }
       }
@@ -1272,6 +1311,11 @@
     function setStatus(kind, label) {
       statusDot.className = `dot ${kind}`;
       statusText.textContent = label;
+      const pwOn = kind === 'live' || kind === 'mock';
+      if (hwState.powered !== pwOn) {
+        hwState.powered = pwOn;
+        applyPowerLeds(pwOn);
+      }
     }
 
     async function sendCmd(body) {
@@ -1298,9 +1342,6 @@
     });
     btnLedSeq.addEventListener('click', () => sendCmd({ cmd: 'l' }));
     btnWifi.addEventListener('click', () => sendCmd({ cmd: '!WIFI', val: hwState.wifiOn ? 0 : 1 }));
-    document.getElementById('btn-report').addEventListener('click', () => sendCmd({ cmd: 'a' }));
-    document.getElementById('btn-leds-on').addEventListener('click', () => sendCmd({ cmd: '!LED', idx: 'ALL', val: 1 }));
-    document.getElementById('btn-leds-off').addEventListener('click', () => sendCmd({ cmd: '!LED', idx: 'ALL', val: 0 }));
 
     btnLift.addEventListener('click', () => {
       hwState.baroLiftEnabled = !hwState.baroLiftEnabled;
@@ -1364,10 +1405,23 @@
       if (info.kind === 'gps') {
         return hwState.gps ? `${hwState.gps.fix_type >= 2 ? hwState.gps.fix_type + 'D-Fix' : 'Kein Fix'} · ${hwState.gps.sats} Sat` : 'Wartet auf GPS-Telemetrie';
       }
+      if (info.kind === 'pwr_led') return 'Hardware-Versorgungs-LED (immer aktiv)';
+      if (info.kind === 'btn_ro') return 'Hardware-Taster auf PCB';
       if (info.kind === 'usd') return 'Leer lassen (V3 Erratum: Pin 6 auf +3V3)';
       if (info.kind === 'usbc') return 'Native USB-Serial/JTAG';
-      if (info.kind === 'motor') return 'Stage 2 PWM-Ausgang (gesperrt)';
+      if (info.kind === 'motor') {
+        if (!hwState.extControlsEnabled) return 'ESC PWM-Ausgang (gesperrt)';
+        if (!chkPropsOff.checked) return 'Erst "Props Off" unten aktivieren';
+        if (!hwState.armed) return 'Bereit · Unten "Arm" drücken';
+        const us = hwState.motors[info.ch - 1] ?? 1000;
+        return us > 1000 ? `${us} µs (10 %) · Klick = Aus` : '1000 µs · Klick = 10 % (1100 µs)';
+      }
       return '';
+    }
+
+    function flashPropsHint() {
+      lblPropsOff.classList.add('hint-pulse');
+      setTimeout(() => lblPropsOff.classList.remove('hint-pulse'), 900);
     }
 
     renderer.domElement.addEventListener('pointerdown', (ev) => {
@@ -1405,6 +1459,17 @@
       } else if (info.kind === 'esp32') {
         if (!hwState.extControlsEnabled) return;
         sendCmd({ cmd: '!WIFI', val: hwState.wifiOn ? 0 : 1 });
+      } else if (info.kind === 'motor') {
+        if (!hwState.extControlsEnabled) return;
+        if (!chkPropsOff.checked || !hwState.armed) {
+          flashPropsHint();
+          return;
+        }
+        const idx = info.ch - 1;
+        const nextUs = (hwState.motors[idx] ?? 1000) > 1000 ? 1000 : 1100;
+        hwState.motors[idx] = nextUs;
+        if (mEls[idx]) mEls[idx].textContent = `${nextUs} µs`;
+        sendCmd({ cmd: '!MOT', ch: info.ch, us: nextUs });
       }
     });
 
@@ -1412,15 +1477,7 @@
       if (hwState.extControlsEnabled === enabled) return;
       hwState.extControlsEnabled = enabled;
       btnWifi.disabled = !enabled;
-      btnWifi.style.opacity = enabled ? '' : '0.4';
       btnWifi.title = enabled ? '' : 'Firmware unterstützt noch kein WLAN-Kommando';
-      for (const { btn } of ledButtons.values()) {
-        btn.disabled = !enabled;
-        btn.style.opacity = enabled ? '' : '0.45';
-        btn.title = enabled ? '' : 'Firmware unterstützt noch kein !LED-Kommando';
-      }
-      document.getElementById('btn-leds-on').disabled = !enabled;
-      document.getElementById('btn-leds-off').disabled = !enabled;
       syncMotorControls();
     }
 
@@ -1467,42 +1524,27 @@
     function syncMotorControls() {
       const canArm = Boolean(hwState.extControlsEnabled && chkPropsOff.checked);
       btnArm.disabled = !canArm && !hwState.armed;
-      btnArm.textContent = hwState.armed ? 'Disarm' : 'Arm';
-      btnArm.classList.toggle('active', hwState.armed);
+      btnArm.textContent = hwState.armed ? 'STOP (Armed)' : 'Arm';
+      btnArm.classList.toggle('arm-danger', hwState.armed);
       motStateLbl.textContent = hwState.armed ? 'ARMED' : (hwState.extControlsEnabled ? 'Disarmed' : 'Gesperrt');
-      motStateLbl.style.color = hwState.armed ? 'var(--signal)' : '';
-
-      const canSpin = Boolean(hwState.extControlsEnabled && chkPropsOff.checked && hwState.armed);
-      motMaster.disabled = !canSpin;
-      for (const s of motSliders) s.disabled = !canSpin;
+      motStateLbl.style.color = hwState.armed ? 'var(--bad)' : '';
     }
 
-    function resetMotorSlidersUi() {
-      motMaster.value = '1000';
-      motMasterVal.textContent = '1000';
+    function resetMotorsUi() {
       hwState.motors = [1000, 1000, 1000, 1000];
-      motSliders.forEach((s, i) => {
-        s.value = '1000';
-        mEls[i].textContent = '1000';
+      mEls.forEach((el) => {
+        if (el) el.textContent = '1000 µs';
       });
     }
 
     function triggerMotorStop() {
       const wasActive = hwState.armed || hwState.motors.some((v) => v > 1000);
       hwState.armed = false;
-      resetMotorSlidersUi();
+      resetMotorsUi();
       syncMotorControls();
       if (wasActive || hwState.extControlsEnabled) {
         sendCmd({ cmd: '!STOP' });
       }
-    }
-
-    let lastMotSendMs = 0;
-    function sendMotorThrottled(ch, us, immediate) {
-      const now = performance.now();
-      if (!immediate && now - lastMotSendMs < 95) return;
-      lastMotSendMs = now;
-      sendCmd({ cmd: '!MOT', ch, us });
     }
 
     chkPropsOff.addEventListener('change', () => {
@@ -1523,28 +1565,43 @@
       }
     });
 
-    btnMotStop.addEventListener('click', () => triggerMotorStop());
+    // CSV telemetry recording & export
+    let csvRecording = false;
+    const csvRows = [];
+    const CSV_MAX_ROWS = 120000;
+    const CSV_HEADER = 't_ms,mode,roll_deg,pitch_deg,yaw_deg,gx_dps,gy_dps,gz_dps,mx_ut,my_ut,mz_ut,mag_ut,pressure_pa,alt_rel_m,temp_c,batt_v,curr_a,m1_us,m2_us,m3_us,m4_us,armed,wifi_on,err_0x07';
 
-    motMaster.addEventListener('input', () => {
-      const us = Number(motMaster.value);
-      motMasterVal.textContent = String(us);
-      hwState.motors = [us, us, us, us];
-      motSliders.forEach((s, i) => {
-        s.value = String(us);
-        mEls[i].textContent = String(us);
-      });
-      sendMotorThrottled('ALL', us, false);
-    });
-    motMaster.addEventListener('change', () => sendMotorThrottled('ALL', Number(motMaster.value), true));
+    function downloadCsv(rows) {
+      const blob = new Blob([CSV_HEADER + '\n' + rows.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `drone_telemetry_${stamp}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      ackLine.textContent = `> CSV exportiert (${rows.length} Zeilen)`;
+    }
 
-    motSliders.forEach((slider, idx) => {
-      slider.addEventListener('input', () => {
-        const us = Number(slider.value);
-        hwState.motors[idx] = us;
-        mEls[idx].textContent = String(us);
-        sendMotorThrottled(idx + 1, us, false);
-      });
-      slider.addEventListener('change', () => sendMotorThrottled(idx + 1, Number(slider.value), true));
+    btnRec.addEventListener('click', () => {
+      if (!csvRecording) {
+        csvRows.length = 0;
+        csvRecording = true;
+        btnRec.classList.add('active');
+        btnRec.textContent = 'Rec ● 0';
+        ackLine.textContent = '> Aufnahme gestartet';
+      } else {
+        csvRecording = false;
+        btnRec.classList.remove('active');
+        btnRec.textContent = 'Rec CSV';
+        if (csvRows.length > 0) {
+          downloadCsv(csvRows);
+        } else {
+          ackLine.textContent = '> Keine Samples aufgenommen';
+        }
+      }
     });
 
     window.addEventListener('keydown', (ev) => {
@@ -1599,6 +1656,9 @@
         updateTargetFromRaw();
 
         const e = quatToZupEulerDeg(targetQuat);
+        hwState.rollDeg = e.roll;
+        hwState.pitchDeg = e.pitch;
+        hwState.yawDeg = e.yaw;
         rollVal.textContent = fmtDeg(e.roll);
         pitchVal.textContent = fmtDeg(e.pitch);
         yawVal.textContent = fmtDeg(e.yaw);
@@ -1606,6 +1666,10 @@
         const gx = Number(d.gx);
         const gy = Number(d.gy);
         const gz = Number(d.gz);
+        hwState.gx = gx;
+        hwState.gy = gy;
+        hwState.gz = gz;
+        hwState.err0x07 = Number(d.err_0x07 ?? 0);
         if (!gyroSmooth.init) {
           gyroSmooth.x = gx;
           gyroSmooth.y = gy;
@@ -1654,6 +1718,38 @@
           pushSpark(gyroBuf, mag, 100);
           renderSpark(spGyro, gyroBuf, 5);
         }
+        if (csvRecording && csvRows.length < CSV_MAX_ROWS) {
+          const fmtOpt = (v, n) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v).toFixed(n) : '');
+          csvRows.push([
+            d.t_ms ?? 0,
+            hwState.imuMode,
+            e.roll.toFixed(2),
+            e.pitch.toFixed(2),
+            e.yaw.toFixed(2),
+            gx.toFixed(2),
+            gy.toFixed(2),
+            gz.toFixed(2),
+            hwState.mx.toFixed(2),
+            hwState.my.toFixed(2),
+            hwState.mz.toFixed(2),
+            hwState.magUt.toFixed(2),
+            fmtOpt(hwState.lastPressurePa, 1),
+            hwState.baroRelM.toFixed(3),
+            fmtOpt(hwState.tempC, 2),
+            fmtOpt(hwState.battV, 2),
+            fmtOpt(hwState.currA, 2),
+            hwState.motors[0] ?? 1000,
+            hwState.motors[1] ?? 1000,
+            hwState.motors[2] ?? 1000,
+            hwState.motors[3] ?? 1000,
+            hwState.armed ? 1 : 0,
+            hwState.wifiOn ? 1 : 0,
+            hwState.err0x07,
+          ].join(','));
+          if (csvRows.length % 10 === 0 || csvRows.length === 1) {
+            btnRec.textContent = `Rec ● ${csvRows.length}`;
+          }
+        }
       } else if (msgType === 'env') {
         if (d.pressure_pa !== null && d.pressure_pa !== undefined) {
           hwState.lastPressurePa = d.pressure_pa;
@@ -1687,7 +1783,7 @@
         applyLedMask(d.led_mask ?? 0);
         if (d.armed !== undefined && Boolean(d.armed) !== hwState.armed) {
           hwState.armed = Boolean(d.armed);
-          if (!hwState.armed) resetMotorSlidersUi();
+          if (!hwState.armed) resetMotorsUi();
           syncMotorControls();
         }
 
@@ -1730,12 +1826,15 @@
         }
         d.motors.forEach((v, i) => {
           hwState.motors[i] = Number(v);
-          if (mEls[i]) mEls[i].textContent = v > 0 ? `${v}` : '1000';
+          if (mEls[i]) mEls[i].textContent = `${v > 0 ? v : 1000} µs`;
         });
       } else if (msgType === 'mag') {
         const magUt = d.mag_ut !== undefined && d.mag_ut !== null
           ? Number(d.mag_ut)
           : Math.hypot(Number(d.mx || 0), Number(d.my || 0), Number(d.mz || 0));
+        hwState.mx = Number(d.mx || 0);
+        hwState.my = Number(d.my || 0);
+        hwState.mz = Number(d.mz || 0);
         hwState.magUt = magUt;
         spMagVal.textContent = (magUt < 0.05 && hwState.imuMode !== 'NDOF') ? 'Aus (IMU)' : `${magUt.toFixed(1)} µT`;
         pushSpark(magBuf, magUt, 100);
