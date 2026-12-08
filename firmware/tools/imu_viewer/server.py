@@ -109,6 +109,7 @@ def parse_env_line(line: str, is_mock: bool = False) -> dict[str, Any] | None:
             "led_mask": int(parts[6], 0) & 0x7F,
             "wifi_on": bool(int(parts[7])),
             "armed": bool(int(parts[8])),
+            "native": True,
             "mock": is_mock,
         }
     except ValueError:
@@ -242,8 +243,10 @@ class TelemetryHub:
             "led_mask": 0x01,
             "wifi_on": False,
             "armed": False,
+            "native": False,
             "mock": mock,
         }
+        self._has_native_env = False
 
         self._serial_lock = threading.Lock()
         self._serial: serial.Serial | None = None
@@ -283,6 +286,7 @@ class TelemetryHub:
                     self._env_cache["batt_v"] = sample["batt_v"]
                     self._env_cache["curr_sensor_v"] = sample["curr_sensor_v"]
                     self._env_cache["on_battery"] = sample["on_battery"]
+                self._env_cache["native"] = False
                 self._env_cache["mock"] = sample.get("mock", False)
                 merged = dict(self._env_cache)
             self.publish(merged)
@@ -290,6 +294,8 @@ class TelemetryHub:
 
         if msg_type == "env":
             with self._sub_lock:
+                if sample.get("native"):
+                    self._has_native_env = True
                 self._env_cache.update(sample)
 
         payload = f"data: {json.dumps(sample, separators=(',', ':'))}\n\n"
@@ -529,8 +535,8 @@ class TelemetryHub:
                             self._serial.flush()
                 last_poll = time.monotonic()
                 while not self.stop_event.is_set():
-                    # Poll the sensor report (Baro/Power/GPS) at 2 Hz until firmware streams ENV/GPS itself
-                    if time.monotonic() - last_poll >= 0.5:
+                    # Poll the sensor report (Baro/Power/GPS) at 2 Hz until firmware streams native ENV lines
+                    if not self._has_native_env and (time.monotonic() - last_poll >= 0.5):
                         last_poll = time.monotonic()
                         with self._serial_lock:
                             if self._serial is not None and self._serial.is_open:

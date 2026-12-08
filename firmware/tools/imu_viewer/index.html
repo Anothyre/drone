@@ -985,6 +985,7 @@
       gps: null,
       targetLiftY: 0,
       displayLiftY: 0,
+      extControlsEnabled: null,
     };
 
     // Quaternion state (verified V3 BNO055 B.Cu mount)
@@ -1232,15 +1233,32 @@
       const info = hits[0].object.userData?.info;
       if (!info) return;
       if (info.kind === 'led') {
+        if (!hwState.extControlsEnabled) return;
         const isOn = Boolean(hwState.ledMask & (1 << info.bit));
         sendCmd({ cmd: '!LED', idx: info.bit, val: isOn ? 0 : 1 });
       } else if (info.kind === 'buzzer') {
         spawnBuzzerRipple();
         sendCmd({ cmd: 'b' });
       } else if (info.kind === 'esp32') {
+        if (!hwState.extControlsEnabled) return;
         sendCmd({ cmd: '!WIFI', val: hwState.wifiOn ? 0 : 1 });
       }
     });
+
+    function setExtendedControlsEnabled(enabled) {
+      if (hwState.extControlsEnabled === enabled) return;
+      hwState.extControlsEnabled = enabled;
+      btnWifi.disabled = !enabled;
+      btnWifi.style.opacity = enabled ? '' : '0.4';
+      btnWifi.title = enabled ? '' : 'Firmware unterstützt noch kein WLAN-Kommando';
+      for (const { btn } of ledButtons.values()) {
+        btn.disabled = !enabled;
+        btn.style.opacity = enabled ? '' : '0.45';
+        btn.title = enabled ? '' : 'Firmware unterstützt noch kein !LED-Kommando';
+      }
+      document.getElementById('btn-leds-on').disabled = !enabled;
+      document.getElementById('btn-leds-off').disabled = !enabled;
+    }
 
     // SSE Telemetry Stream
     const es = new EventSource('/events');
@@ -1249,23 +1267,13 @@
     };
     es.onmessage = (ev) => {
       const d = JSON.parse(ev.data);
-      setStatus(d.mock ? 'mock' : 'live', d.mock ? 'Mock' : 'Live');
-      if (!d.mock && !window.__liveCapsApplied) {
-        // Current firmware has no per-LED / Wi-Fi commands yet: disable them instead of faking feedback
-        window.__liveCapsApplied = true;
-        btnWifi.disabled = true;
-        btnWifi.style.opacity = '0.4';
-        btnWifi.title = 'Firmware unterstützt noch kein WLAN-Kommando';
-        for (const { btn } of ledButtons.values()) {
-          btn.disabled = true;
-          btn.style.opacity = '0.45';
-          btn.title = 'Firmware unterstützt noch kein !LED-Kommando';
-        }
-        document.getElementById('btn-leds-on').disabled = true;
-        document.getElementById('btn-leds-off').disabled = true;
-      }
-
       const msgType = d.type || 'imu';
+      setStatus(d.mock ? 'mock' : 'live', d.mock ? 'Mock' : 'Live');
+      if (d.mock || (msgType === 'env' && d.native === true)) {
+        setExtendedControlsEnabled(true);
+      } else if (hwState.extControlsEnabled === null) {
+        setExtendedControlsEnabled(false);
+      }
       if (msgType === 'imu') {
         rawQuat.set(d.qx, d.qz, -d.qy, d.qw).normalize();
         if (d.mock) {

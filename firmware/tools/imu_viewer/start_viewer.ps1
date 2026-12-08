@@ -1,7 +1,8 @@
 param(
     [string]$Port = "",
     [switch]$Mock,
-    [int]$HttpPort = 8765
+    [int]$HttpPort = 8765,
+    [switch]$NoBrowser
 )
 # One-click starter for the V3 Digital Twin viewer (Windows).
 $ErrorActionPreference = "Stop"
@@ -42,6 +43,8 @@ if ($Mock) {
 }
 
 # 4) Open the browser shortly after the server is up, then run the server (Ctrl+C to stop)
-Start-Job -ScriptBlock { param($u) Start-Sleep 2; Start-Process $u } -ArgumentList "http://127.0.0.1:$HttpPort/" | Out-Null
+if (-not $NoBrowser) {
+    Start-Job -ScriptBlock { param($u) Start-Sleep 2; Start-Process $u } -ArgumentList "http://127.0.0.1:$HttpPort/" | Out-Null
+}
 Write-Host "Viewer laeuft auf http://127.0.0.1:$HttpPort/  (Beenden: Ctrl+C)" -ForegroundColor Green
 & $py @args2
