@@ -1169,8 +1169,8 @@
       gz: 0,
     };
 
-    // Quaternion state (verified V3 BNO055 B.Cu mount)
-    const qMountInv = new THREE.Quaternion(0, 0, 1, 0);
+    // Quaternion state (identity: firmware applies V3 BNO055 axis remap directly in-chip)
+    const qMountInv = new THREE.Quaternion(0, 0, 0, 1);
     const rawQuat = new THREE.Quaternion();
     const pcbQuat = new THREE.Quaternion();
     const tareInvQuat = new THREE.Quaternion();
