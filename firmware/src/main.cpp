@@ -7,15 +7,38 @@
 #include <string.h>
 
 #include "board_v3.h"
+#include "flight_controller.h"
 #include "motors.h"
 #include "sensors.h"
 #include "udp_link.h"
 
 namespace {
 
+enum class FlightState : uint8_t {
+    DISARMED = 0,
+    ARMED = 1,
+    CALIBRATING = 2,
+    FAILSAFE = 3,
+};
+
+constexpr uint8_t EVENT_ARM_CMD = 4;
+constexpr uint8_t EVENT_ABORT_CMD = 12;
+constexpr uint8_t EVENT_LAND_CMD = 14;
+constexpr uint32_t CTRL_PERIOD_US = 10000UL;  // 100 Hz
+
 SensorHub sensors;
 MotorBank motors;
 UdpLink rc_link(board_v3::RC_LINK_TIMEOUT_MS);
+v2_control::FlightController flight_ctrl;
+
+FlightState flight_state = FlightState::DISARMED;
+bool flight_control_active = false;
+uint32_t last_ctrl_us = 0;
+uint32_t next_ctrl_us = 0;
+uint8_t prev_rc_event = 0;
+v2_control::ControlInput last_ctrl_in{};
+v2_control::ControlOutput last_ctrl_out{};
+
 bool stream_enabled = true;
 uint32_t next_stream_us = 0;
 uint32_t stream_tick = 0;
@@ -177,7 +200,8 @@ void runGpio0RcProbe() {
                       dt_max / 1000.0);
     }
     Serial.println("=== GPIO0_PROBE_COMPLETE ===");
-    next_stream_us = micros();
+    next_ctrl_us = micros();
+    next_stream_us = next_ctrl_us;
 }
 
 void emitUdpTelemetry() {
@@ -212,12 +236,17 @@ void emitUdpTelemetry() {
     }
 
     if (motors.isCalibrating()) {
-        pkt.state = 2;
+        pkt.state = static_cast<uint8_t>(FlightState::CALIBRATING);
     } else if (motors.isArmed()) {
-        pkt.state = 1;
+        pkt.state = static_cast<uint8_t>(FlightState::ARMED);
     } else {
-        pkt.state = 0;
+        pkt.state = static_cast<uint8_t>(flight_state);
     }
+
+    // Body-frame angles matching Felix's F450 frame (Front = white arms / XT60).
+    pkt.roll_deg = -imu.pitch_deg;
+    pkt.pitch_deg = -imu.roll_deg;
+    pkt.yaw_deg = imu.yaw_deg;
 
     uint8_t flags = 0;
     if (imu.valid) flags |= static_cast<uint8_t>(1U << 0);
@@ -324,14 +353,177 @@ void adjustBenchThrottle(float delta) {
     Serial.printf("[MOTOR] bench_throttle=%u%% (%u us)\n", pct, us);
 }
 
+void disarmAll(FlightState next_state, const char *reason) {
+    motors.disarm();
+    flight_control_active = false;
+    flight_ctrl.reset();
+    last_ctrl_out = {};
+    flight_state = next_state;
+    syncMotorLeds();
+    if (next_state == FlightState::FAILSAFE) {
+        setLedBit(2, true);  // Keep Error LED lit until failsafe clears.
+    }
+    if (reason) {
+        Serial.printf("[FLIGHT] %s\n", reason);
+    }
+}
+
+void printControlStatus(Stream &out) {
+    const ImuData &imu = sensors.imu();
+    const float body_roll = -imu.pitch_deg;
+    const float body_pitch = -imu.roll_deg;
+    const char *st_name = "DISARMED";
+    switch (flight_state) {
+        case FlightState::ARMED:
+            st_name = "ARMED";
+            break;
+        case FlightState::CALIBRATING:
+            st_name = "CALIBRATING";
+            break;
+        case FlightState::FAILSAFE:
+            st_name = "FAILSAFE";
+            break;
+        default:
+            break;
+    }
+    out.printf("[CTRL]  state=%s active=%s body_RP=(%.1f, %.1f) deg tgt_rate=(%.1f, %.1f, %.1f) dps u=(%.3f, %.3f, %.3f) mot=[%u,%u,%u,%u]\n",
+               st_name,
+               flight_control_active ? "YES" : "NO",
+               body_roll, body_pitch,
+               last_ctrl_out.target_roll_rate_dps,
+               last_ctrl_out.target_pitch_rate_dps,
+               last_ctrl_out.target_yaw_rate_dps,
+               last_ctrl_out.u_roll,
+               last_ctrl_out.u_pitch,
+               last_ctrl_out.u_yaw,
+               motors.pulseUs(0), motors.pulseUs(1), motors.pulseUs(2), motors.pulseUs(3));
+}
+
+void tryArmFlight() {
+    if (motors.isCalibrating()) {
+        Serial.println("[FLIGHT] ARM REFUSED: calibration active");
+        return;
+    }
+    if (!rc_link.isLinkAlive()) {
+        Serial.println("[FLIGHT] ARM REFUSED: no RC link");
+        return;
+    }
+    const ImuData &imu = sensors.imu();
+    if (!imu.valid) {
+        Serial.println("[FLIGHT] ARM REFUSED: IMU not valid");
+        return;
+    }
+    const float body_roll = -imu.pitch_deg;
+    const float body_pitch = -imu.roll_deg;
+    if (fabsf(body_roll) > 15.0f || fabsf(body_pitch) > 15.0f) {
+        Serial.printf("[FLIGHT] ARM REFUSED: not level (R=%.1f P=%.1f deg)\n", body_roll, body_pitch);
+        return;
+    }
+    if (rc_link.command().throttle >= 0.03f) {
+        Serial.printf("[FLIGHT] ARM REFUSED: throttle not zero (%.2f)\n", rc_link.command().throttle);
+        return;
+    }
+    const PowerData &power = sensors.power();
+    if (power.on_battery && power.batt_v < 13.2f) {
+        Serial.printf("[FLIGHT] ARM REFUSED: 4S battery empty (%.2f V < 13.20 V)\n", power.batt_v);
+        return;
+    }
+
+    motors.arm();
+    flight_ctrl.reset();
+    last_ctrl_out = {};
+    flight_control_active = true;
+    flight_state = FlightState::ARMED;
+    last_ctrl_us = micros();
+    syncMotorLeds();
+    runBuzzerChirp();
+    Serial.println("[FLIGHT] ARMED (Stage 3 PID active, cap=72%)");
+}
+
+void stepFlightControl() {
+    const RcCommand &rc = rc_link.command();
+    const uint8_t evt = rc.event;
+    const bool rising_edge = (evt != prev_rc_event);
+    prev_rc_event = evt;
+
+    // ABORT (12) always disarms immediately regardless of edge or control mode.
+    if (evt == EVENT_ABORT_CMD && (motors.isArmed() || flight_control_active || flight_state == FlightState::ARMED)) {
+        disarmAll(FlightState::DISARMED, "ABORT -> DISARMED");
+        return;
+    }
+
+    if (rising_edge) {
+        if (evt == EVENT_ARM_CMD && !motors.isArmed() && !flight_control_active) {
+            tryArmFlight();
+        } else if (evt == EVENT_LAND_CMD && flight_control_active && rc.throttle < 0.08f) {
+            disarmAll(FlightState::DISARMED, "LAND -> DISARMED");
+            return;
+        }
+    }
+
+    // Clear FAILSAFE once RC link is back and throttle is zero.
+    if (flight_state == FlightState::FAILSAFE && !motors.isArmed() &&
+        rc.link_alive && rc.throttle < 0.03f) {
+        flight_state = FlightState::DISARMED;
+        syncMotorLeds();
+        Serial.println("[FLIGHT] FAILSAFE cleared -> DISARMED");
+    }
+
+    if (!flight_control_active) {
+        return;
+    }
+    if (!motors.isArmed()) {
+        flight_control_active = false;
+        flight_ctrl.reset();
+        last_ctrl_out = {};
+        if (flight_state == FlightState::ARMED) {
+            flight_state = FlightState::DISARMED;
+        }
+        return;
+    }
+    if (!rc.link_alive) {
+        disarmAll(FlightState::FAILSAFE, "FAILSAFE: RC link lost -> DISARMED");
+        return;
+    }
+
+    const ImuData &imu = sensors.imu();
+    if (!imu.valid) {
+        disarmAll(FlightState::FAILSAFE, "FAILSAFE: IMU lost -> DISARMED");
+        return;
+    }
+
+    const float body_roll = -imu.pitch_deg;
+    const float body_pitch = -imu.roll_deg;
+    if (rc.throttle >= flight_ctrl.config().min_active_throttle &&
+        (fabsf(body_roll) > 65.0f || fabsf(body_pitch) > 65.0f)) {
+        disarmAll(FlightState::FAILSAFE, "FAILSAFE: tilt > 65 deg -> DISARMED");
+        return;
+    }
+
+    const uint32_t now_us = micros();
+    float dt_s = static_cast<float>(now_us - last_ctrl_us) * 1.0e-6f;
+    last_ctrl_us = now_us;
+    if (dt_s <= 0.0f || dt_s > 0.05f) {
+        dt_s = 0.01f;
+    }
+
+    last_ctrl_in = v2_control::makeInputFromFelixFrame(
+        true,
+        rc.roll, rc.pitch, rc.yaw, rc.throttle,
+        imu.roll_deg, imu.pitch_deg,
+        imu.gyro_x_dps, imu.gyro_y_dps, imu.gyro_z_dps);
+    last_ctrl_out = flight_ctrl.update(last_ctrl_in, dt_s);
+    motors.setThrottle(last_ctrl_out.motor[0], last_ctrl_out.motor[1],
+                       last_ctrl_out.motor[2], last_ctrl_out.motor[3]);
+}
+
 void handleSerialCommand(int ch) {
     switch (ch) {
         case ' ':
         case 'x':
         case 'X':
         case '0':
-            motors.disarm();
-            syncMotorLeds();
+            disarmAll(FlightState::DISARMED, nullptr);
             Serial.println("[MOTOR] KILL -> DISARMED (1000 us)");
             break;
         case 'A':
@@ -339,7 +531,11 @@ void handleSerialCommand(int ch) {
                 Serial.println("[MOTOR] REFUSED ARM: calibration active (press SPACE)");
                 break;
             }
+            flight_control_active = false;
+            flight_ctrl.reset();
+            last_ctrl_out = {};
             motors.arm();
+            flight_state = FlightState::ARMED;
             syncMotorLeds();
             Serial.println("[MOTOR] ARMED (bench cap 20%, 1000 us idle)");
             break;
@@ -347,16 +543,22 @@ void handleSerialCommand(int ch) {
             sensors.refreshPower();
             const float batt_v = sensors.power().batt_v;
             if (batt_v >= 2.0f) {
-                motors.disarm();
-                syncMotorLeds();
+                disarmAll(FlightState::DISARMED, nullptr);
                 Serial.printf("[MOTOR] CAL REFUSED: disconnect battery first! (batt=%.2f V)\n", batt_v);
                 break;
             }
+            flight_control_active = false;
+            flight_ctrl.reset();
+            last_ctrl_out = {};
             motors.startCalibration(false);
+            flight_state = FlightState::CALIBRATING;
             syncMotorLeds();
             Serial.println("[MOTOR] CAL_HIGH (2000 us on M1-M4) -> Plug battery NOW, wait for 2 beeps, then press SPACE!");
             break;
         }
+        case 'c':
+            printControlStatus(Serial);
+            break;
         case '1':
         case '2':
         case '3':
@@ -416,15 +618,13 @@ void handleSerialCommand(int ch) {
             break;
         case 'r':
         case 'R':
-            motors.disarm();
-            syncMotorLeds();
+            disarmAll(FlightState::DISARMED, nullptr);
             Serial.printf("[CMD] imu_reinit=%s\n", sensors.reinitImu() ? "OK" : "FAILED");
             sensors.printReport(Serial);
             break;
         case 'g':
         case 'G':
-            motors.disarm();
-            syncMotorLeds();
+            disarmAll(FlightState::DISARMED, nullptr);
             runGpio0RcProbe();
             break;
         default:
@@ -434,8 +634,7 @@ void handleSerialCommand(int ch) {
 
 void handleBangCommand(const char *line) {
     if (strcmp(line, "STOP") == 0) {
-        motors.disarm();
-        syncMotorLeds();
+        disarmAll(FlightState::DISARMED, nullptr);
         Serial.println("[CMD] STOP");
         return;
     }
@@ -446,12 +645,15 @@ void handleBangCommand(const char *line) {
                 Serial.println("[CMD] armed=REFUSED");
                 return;
             }
+            flight_control_active = false;
+            flight_ctrl.reset();
+            last_ctrl_out = {};
             motors.arm();
+            flight_state = FlightState::ARMED;
             syncMotorLeds();
             Serial.println("[CMD] armed=1");
         } else {
-            motors.disarm();
-            syncMotorLeds();
+            disarmAll(FlightState::DISARMED, nullptr);
             Serial.println("[CMD] armed=0");
         }
         return;
@@ -548,7 +750,8 @@ void setup() {
     sensors.printReport(Serial);
     motors.printStatus(Serial);
     rc_link.printStatus(Serial);
-    next_stream_us = micros();
+    next_ctrl_us = micros();
+    next_stream_us = next_ctrl_us;
 }
 
 void loop() {
@@ -598,13 +801,21 @@ void loop() {
 
     motors.update();
     if (motors.consumeWatchdogTriggered()) {
-        syncMotorLeds();
+        disarmAll(FlightState::FAILSAFE, nullptr);
         Serial.println("[CMD] watchdog=STOP");
     }
     rc_link.poll();
     sensors.update();
 
     const uint32_t now_us = micros();
+    if (static_cast<int32_t>(now_us - next_ctrl_us) >= 0) {
+        next_ctrl_us += CTRL_PERIOD_US;  // 100 Hz
+        if (static_cast<int32_t>(now_us - next_ctrl_us) > 30000L) {
+            next_ctrl_us = now_us + CTRL_PERIOD_US;
+        }
+        stepFlightControl();
+    }
+
     if (static_cast<int32_t>(now_us - next_stream_us) >= 0) {
         next_stream_us += 20000UL;  // 50 Hz
         if (static_cast<int32_t>(now_us - next_stream_us) > 40000L) {
