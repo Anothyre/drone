@@ -9,11 +9,13 @@
 #include "board_v3.h"
 #include "motors.h"
 #include "sensors.h"
+#include "udp_link.h"
 
 namespace {
 
 SensorHub sensors;
 MotorBank motors;
+UdpLink rc_link(board_v3::RC_LINK_TIMEOUT_MS);
 bool stream_enabled = true;
 uint32_t next_stream_us = 0;
 uint32_t stream_tick = 0;
@@ -48,17 +50,22 @@ void syncMotorLeds() {
 void setWifiAp(bool enable) {
     if (enable) {
         WiFi.mode(WIFI_AP);
-        if (WiFi.softAP("Drone-V3-FC")) {
+        WiFi.setSleep(false);
+        if (WiFi.softAP(board_v3::WIFI_AP_SSID)) {
+            WiFi.setSleep(false);
             wifi_enabled = true;
+            rc_link.begin(board_v3::UDP_CTRL_PORT);
             setLedBit(5, true);
             Serial.printf("[CMD] wifi=ON ip=%s\n", WiFi.softAPIP().toString().c_str());
         } else {
+            rc_link.stop();
             wifi_enabled = false;
             setLedBit(5, false);
             WiFi.mode(WIFI_OFF);
             Serial.println("[CMD] wifi=OFF");
         }
     } else {
+        rc_link.stop();
         WiFi.softAPdisconnect(true);
         WiFi.mode(WIFI_OFF);
         wifi_enabled = false;
@@ -171,6 +178,59 @@ void runGpio0RcProbe() {
     }
     Serial.println("=== GPIO0_PROBE_COMPLETE ===");
     next_stream_us = micros();
+}
+
+void emitUdpTelemetry() {
+    if (!wifi_enabled || !rc_link.hasPeer()) {
+        return;
+    }
+
+    const ImuData &imu = sensors.imu();
+    const BaroData &baro = sensors.baro();
+    const PowerData &power = sensors.power();
+    const GpsData &gps = sensors.gps();
+    const RcCommand &rc = rc_link.command();
+
+    UdpLink::TelemetryPacketWire pkt{};
+    pkt.timestamp_ms = millis();
+    pkt.qw = imu.qw;
+    pkt.qx = imu.qx;
+    pkt.qy = imu.qy;
+    pkt.qz = imu.qz;
+    pkt.gx_dps = imu.gyro_x_dps;
+    pkt.gy_dps = imu.gyro_y_dps;
+    pkt.gz_dps = imu.gyro_z_dps;
+    pkt.roll_deg = imu.roll_deg;
+    pkt.pitch_deg = imu.pitch_deg;
+    pkt.yaw_deg = imu.yaw_deg;
+    pkt.baro_alt_m = baro.valid ? baro.altitude_m : 0.0f;
+    pkt.baro_temp_c = baro.valid ? baro.temp_c : 0.0f;
+    pkt.batt_v = power.batt_v;
+    pkt.curr_a = power.curr_a;
+    for (uint8_t i = 0; i < 4; ++i) {
+        pkt.motor_us[i] = motors.pulseUs(i);
+    }
+
+    if (motors.isCalibrating()) {
+        pkt.state = 2;
+    } else if (motors.isArmed()) {
+        pkt.state = 1;
+    } else {
+        pkt.state = 0;
+    }
+
+    uint8_t flags = 0;
+    if (imu.valid) flags |= static_cast<uint8_t>(1U << 0);
+    if (baro.valid) flags |= static_cast<uint8_t>(1U << 1);
+    if (rc.link_alive) flags |= static_cast<uint8_t>(1U << 2);
+    if (power.on_battery) flags |= static_cast<uint8_t>(1U << 3);
+    if (gps.has_fix) flags |= static_cast<uint8_t>(1U << 4);
+    if (wifi_enabled) flags |= static_cast<uint8_t>(1U << 5);
+    if (imu.using_mag) flags |= static_cast<uint8_t>(1U << 6);
+    pkt.flags = flags;
+    pkt.rc_rx_pps = rc.rx_pps;
+
+    rc_link.sendTelemetry(board_v3::UDP_TELEM_PORT, pkt);
 }
 
 void emitViewerStream() {
@@ -319,6 +379,11 @@ void handleSerialCommand(int ch) {
             sensors.refreshPower();
             sensors.printReport(Serial);
             motors.printStatus(Serial);
+            rc_link.printStatus(Serial);
+            break;
+        case 'u':
+        case 'U':
+            rc_link.printStatus(Serial);
             break;
         case 'i':
         case 'I':
@@ -479,8 +544,10 @@ void setup() {
 
     runLedSweep(35);
     sensors.begin();
+    setWifiAp(true);
     sensors.printReport(Serial);
     motors.printStatus(Serial);
+    rc_link.printStatus(Serial);
     next_stream_us = micros();
 }
 
@@ -534,16 +601,18 @@ void loop() {
         syncMotorLeds();
         Serial.println("[CMD] watchdog=STOP");
     }
+    rc_link.poll();
     sensors.update();
 
-    if (stream_enabled) {
-        const uint32_t now_us = micros();
-        if (static_cast<int32_t>(now_us - next_stream_us) >= 0) {
-            next_stream_us += 20000UL;  // 50 Hz
-            if (static_cast<int32_t>(now_us - next_stream_us) > 40000L) {
-                next_stream_us = now_us + 20000UL;
-            }
+    const uint32_t now_us = micros();
+    if (static_cast<int32_t>(now_us - next_stream_us) >= 0) {
+        next_stream_us += 20000UL;  // 50 Hz
+        if (static_cast<int32_t>(now_us - next_stream_us) > 40000L) {
+            next_stream_us = now_us + 20000UL;
+        }
+        if (stream_enabled) {
             emitViewerStream();
         }
+        emitUdpTelemetry();
     }
 }

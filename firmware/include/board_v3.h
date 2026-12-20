@@ -23,6 +23,15 @@ constexpr uint8_t PIN_IMU_RESET = 7;   // Active-low ~RESET
 constexpr uint8_t PIN_IMU_TX = 43;     // ESP U0TXD -> BNO055 COM1 (RXD)
 constexpr uint8_t PIN_IMU_RX = 44;     // ESP U0RXD <- BNO055 COM0 (TXD)
 constexpr uint32_t IMU_UART_BAUD = 115200;
+// On-chip BNO055 axis remap for V3 B.Cu upside-down mount (preset P7: X=-X, Y=+Y, Z=-Z, true PCB frame).
+constexpr uint8_t IMU_AXIS_MAP_CONFIG = 0x24;
+constexpr uint8_t IMU_AXIS_MAP_SIGN = 0x05;
+
+// Groundstation Wi-Fi AP & UDP uplink/downlink (matches groundstation/boden.py).
+constexpr const char *WIFI_AP_SSID = "Drone-V3-FC";
+constexpr uint16_t UDP_CTRL_PORT = 14550;
+constexpr uint16_t UDP_TELEM_PORT = 14551;
+constexpr uint32_t RC_LINK_TIMEOUT_MS = 500;
 
 // 7 discrete active-high status LEDs.
 constexpr uint8_t PIN_LED_HEARTBEAT = 8;   // D13

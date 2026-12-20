@@ -127,6 +127,24 @@ Bno055Uart::Status Bno055Uart::readRegs(uint8_t reg, uint8_t *buf, uint8_t len, 
     return Status::OK;
 }
 
+Bno055Uart::Status Bno055Uart::setAxisRemap(uint8_t map_config, uint8_t map_sign) {
+    Status st = writeReg(REG_PAGE_ID, 0x00);
+    if (st != Status::OK) return st;
+
+    st = writeReg(REG_OPR_MODE, OPR_MODE_CONFIG);
+    if (st != Status::OK) return st;
+    delay(25);
+
+    st = writeReg(REG_AXIS_MAP_CONFIG, map_config);
+    if (st != Status::OK) return st;
+    delay(5);
+
+    st = writeReg(REG_AXIS_MAP_SIGN, map_sign);
+    if (st != Status::OK) return st;
+    delay(10);
+    return Status::OK;
+}
+
 Bno055Uart::Status Bno055Uart::configureMode(uint8_t opr_mode) {
     Status st = writeReg(REG_PAGE_ID, 0x00);
     if (st != Status::OK) return st;

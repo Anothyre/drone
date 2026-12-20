@@ -27,8 +27,12 @@ public:
     static constexpr uint8_t REG_SYS_ERR = 0x3A;
     static constexpr uint8_t REG_OPR_MODE = 0x3D;
     static constexpr uint8_t REG_PWR_MODE = 0x3E;
+    static constexpr uint8_t REG_SYS_TRIGGER = 0x3F;
+    static constexpr uint8_t REG_AXIS_MAP_CONFIG = 0x41;
+    static constexpr uint8_t REG_AXIS_MAP_SIGN = 0x42;
 
     static constexpr uint8_t PWR_MODE_NORMAL = 0x00;
+    static constexpr uint8_t SYS_TRIGGER_RST_SYS = 0x20;
     static constexpr uint8_t OPR_MODE_CONFIG = 0x00;
     static constexpr uint8_t OPR_MODE_IMU = 0x08;
     static constexpr uint8_t OPR_MODE_NDOF = 0x0C;
@@ -38,6 +42,7 @@ public:
 
     Status readRegs(uint8_t reg, uint8_t *buf, uint8_t len, uint8_t *raw_status = nullptr, uint32_t timeout_ms = 50);
     Status writeReg(uint8_t reg, uint8_t val, uint8_t *raw_status = nullptr, uint32_t timeout_ms = 50);
+    Status setAxisRemap(uint8_t map_config, uint8_t map_sign);
     Status configureMode(uint8_t opr_mode);
 
 private:

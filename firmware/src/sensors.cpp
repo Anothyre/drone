@@ -94,9 +94,11 @@ bool SensorHub::initImu(bool enable_mag) {
     }
 
     uint8_t id = 0;
+    uint8_t raw_st = 0;
     Bno055Uart::Status st = Bno055Uart::Status::ERR_TIMEOUT;
     for (int attempt = 1; attempt <= 3; ++attempt) {
-        st = imu_drv_.readRegs(Bno055Uart::REG_CHIP_ID, &id, 1);
+        raw_st = 0;
+        st = imu_drv_.readRegs(Bno055Uart::REG_CHIP_ID, &id, 1, &raw_st);
         if (st == Bno055Uart::Status::OK && id == Bno055Uart::EXPECTED_CHIP_ID) {
             break;
         }
@@ -105,22 +107,53 @@ bool SensorHub::initImu(bool enable_mag) {
 
     // Only pulse GPIO7 ~RESET if the IMU did not already respond cleanly.
     if (st != Bno055Uart::Status::OK || id != Bno055Uart::EXPECTED_CHIP_ID) {
-        for (int rst_try = 1; rst_try <= 3; ++rst_try) {
-            imu_drv_.hardReset(50, 850, false);
-            for (int attempt = 1; attempt <= 3; ++attempt) {
-                st = imu_drv_.readRegs(Bno055Uart::REG_CHIP_ID, &id, 1);
-                if (st == Bno055Uart::Status::OK && id == Bno055Uart::EXPECTED_CHIP_ID) {
-                    break;
-                }
-                delay(150);
-            }
+        Serial.printf("[IMU_DIAG] pre_reset st=%u raw=0x%02X id=0x%02X\n",
+                      static_cast<unsigned>(st), raw_st, id);
+
+        // 1) Long GPIO7 hard reset with GPIO43/44 cleanly detached from UART0.
+        Serial1.end();
+        pinMode(board_v3::PIN_IMU_TX, OUTPUT);
+        digitalWrite(board_v3::PIN_IMU_TX, HIGH);
+        imu_drv_.hardReset(100, 900, false);
+        imu_drv_.begin(Serial1, board_v3::PIN_IMU_RX, board_v3::PIN_IMU_TX, board_v3::PIN_IMU_RESET,
+                       board_v3::IMU_UART_BAUD);
+        for (int attempt = 1; attempt <= 3; ++attempt) {
+            raw_st = 0;
+            st = imu_drv_.readRegs(Bno055Uart::REG_CHIP_ID, &id, 1, &raw_st);
             if (st == Bno055Uart::Status::OK && id == Bno055Uart::EXPECTED_CHIP_ID) {
                 break;
             }
+            delay(150);
         }
+
+        // 2) Fallback: TX-low hard reset.
         if (st != Bno055Uart::Status::OK || id != Bno055Uart::EXPECTED_CHIP_ID) {
-            imu_drv_.hardReset(50, 850, true);
-            st = imu_drv_.readRegs(Bno055Uart::REG_CHIP_ID, &id, 1);
+            Serial.printf("[IMU_DIAG] post_hard_reset st=%u raw=0x%02X id=0x%02X\n",
+                          static_cast<unsigned>(st), raw_st, id);
+            imu_drv_.hardReset(100, 900, true);
+            raw_st = 0;
+            st = imu_drv_.readRegs(Bno055Uart::REG_CHIP_ID, &id, 1, &raw_st);
+        }
+
+        // 3) Fallback: UART-only soft reset (150 ms TX idle clears BNO055 parser timeout).
+        if (st != Bno055Uart::Status::OK || id != Bno055Uart::EXPECTED_CHIP_ID) {
+            delay(150);
+            while (Serial1.available() > 0) {
+                (void)Serial1.read();
+            }
+            uint8_t wr_raw = 0;
+            (void)imu_drv_.writeReg(Bno055Uart::REG_SYS_TRIGGER, Bno055Uart::SYS_TRIGGER_RST_SYS, &wr_raw);
+            delay(850);
+            for (int attempt = 1; attempt <= 3; ++attempt) {
+                raw_st = 0;
+                st = imu_drv_.readRegs(Bno055Uart::REG_CHIP_ID, &id, 1, &raw_st);
+                if (st == Bno055Uart::Status::OK && id == Bno055Uart::EXPECTED_CHIP_ID) {
+                    break;
+                }
+                delay(100);
+            }
+            Serial.printf("[IMU_DIAG] post_soft_reset st=%u raw=0x%02X id=0x%02X\n",
+                          static_cast<unsigned>(st), raw_st, id);
         }
     }
 
@@ -128,8 +161,16 @@ bool SensorHub::initImu(bool enable_mag) {
         return false;
     }
 
+    Bno055Uart::Status cfg_st = imu_drv_.setAxisRemap(board_v3::IMU_AXIS_MAP_CONFIG, board_v3::IMU_AXIS_MAP_SIGN);
+    if (cfg_st != Bno055Uart::Status::OK) {
+        Serial.printf("[IMU_DIAG] remap_or_mode_fail step=remap st=%u\n", static_cast<unsigned>(cfg_st));
+        return false;
+    }
+
     const uint8_t target_mode = enable_mag ? Bno055Uart::OPR_MODE_NDOF : Bno055Uart::OPR_MODE_IMU;
-    if (imu_drv_.configureMode(target_mode) != Bno055Uart::Status::OK) {
+    cfg_st = imu_drv_.configureMode(target_mode);
+    if (cfg_st != Bno055Uart::Status::OK) {
+        Serial.printf("[IMU_DIAG] remap_or_mode_fail step=mode st=%u\n", static_cast<unsigned>(cfg_st));
         return false;
     }
 
@@ -158,6 +199,11 @@ bool SensorHub::setImuUseMag(bool enable_mag) {
     if (!imu_ready_) {
         return initImu(enable_mag);
     }
+    if (imu_drv_.setAxisRemap(board_v3::IMU_AXIS_MAP_CONFIG, board_v3::IMU_AXIS_MAP_SIGN) !=
+        Bno055Uart::Status::OK) {
+        return false;
+    }
+
     const uint8_t target_mode = enable_mag ? Bno055Uart::OPR_MODE_NDOF : Bno055Uart::OPR_MODE_IMU;
     if (imu_drv_.configureMode(target_mode) != Bno055Uart::Status::OK) {
         return false;
