@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { S, armHold, cmd, kill, setThrMode } from '../core/engine';
-import { link } from '../core/link';
-import { useFrame, useSnap } from './hooks';
+import { link, liveTlm } from '../core/link';
+import { useFrame, useSnap, useTicker } from './hooks';
 
 function Pip({ ok, label, soft }: { ok: boolean; label: string; soft?: boolean }) {
   const bad = soft ? 'text-warn border-warn/50' : 'text-mute border-line group-data-[deny=true]:border-kill group-data-[deny=true]:bg-kill group-data-[deny=true]:text-bg';
@@ -15,8 +15,13 @@ function Pip({ ok, label, soft }: { ok: boolean; label: string; soft?: boolean }
 
 export function Rail() {
   useSnap();
+  useTicker(200);
   const prog = useRef<HTMLDivElement>(null);
   const checks = useRef<HTMLDivElement>(null);
+  const tlm = liveTlm();
+  const fcImuOk = !!tlm && !!(tlm.flags & 1);
+  const fcTiltDeg = tlm ? Math.round(Math.max(Math.abs(tlm.roll), Math.abs(tlm.pitch))) : 0;
+  const fcLevelOk = !!tlm && Math.abs(tlm.roll) <= 15 && Math.abs(tlm.pitch) <= 15;
   useFrame(() => {
     if (prog.current) prog.current.style.transform = `scaleX(${S.armProg.toFixed(3)})`;
     if (checks.current) checks.current.dataset.deny = String(S.armDeny > 0 && performance.now() - S.armDeny < 350);
@@ -51,6 +56,9 @@ export function Rail() {
           <span className="text-[10px] tracking-[0.16em] opacity-60">HOLD → {armed ? 'DISARM' : killed ? 'RESET LATCH' : 'ARM'}</span>
         </div>
         <div className="mt-1 text-[40px] leading-none tracking-[0.2em]">{arm}</div>
+        {killed && S.killReason && (
+          <div className="mt-1 text-[10px] font-semibold tracking-[0.12em] text-kill">{S.killReason}</div>
+        )}
         <div className="mt-2 flex items-center gap-1 text-[10px] opacity-80">
           <span className="key">LB</span>+<span className="key">RB</span>
           <span className="mx-1 opacity-50">/</span>
@@ -66,6 +74,12 @@ export function Rail() {
         <Pip ok={S.chk.thr} label="THR 0" />
         <Pip ok={S.chk.ctr} label="CENTRED" />
         <Pip ok={link.up} label={link.up ? 'UPLINK' : 'NO UPLINK'} soft />
+        {tlm && (
+          <>
+            <Pip ok={fcImuOk} label={fcImuOk ? 'FC IMU' : 'NO IMU'} />
+            <Pip ok={fcLevelOk} label={fcLevelOk ? 'LEVEL' : `TILT ${fcTiltDeg}°`} />
+          </>
+        )}
       </div>
 
       {/* throttle model */}

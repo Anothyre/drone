@@ -1,7 +1,7 @@
 // Control engine — 100 Hz, independent of rendering.
 // input (pad + keyboard) → shaping → throttle model → arm state machine → interlock → link
 import { EV, Packetizer } from './protocol';
-import { link } from './link';
+import { link, liveTlm, type TelemetryData } from './link';
 
 export type Arm = 'SAFE' | 'ARMED' | 'KILLED';
 export type ThrMode = 'DIRECT' | 'HOLD';
@@ -94,6 +94,7 @@ export function setCfg(p: Partial<Cfg>) {
 // ───────────────────────── live state (mutated in place, read by the 60 fps render loop)
 export const S = {
   arm: 'SAFE' as Arm,
+  killReason: '',
   thrMode: 'DIRECT' as ThrMode,
   fltMode: 'STAB' as 'STAB' | 'ALT',
   pad: {
@@ -184,6 +185,7 @@ let armSid: number | null = null;
 /** Instant kill. Always allowed, from any state, any input. */
 export function kill(why: string) {
   S.arm = 'KILLED';
+  S.killReason = why;
   S.hold = 0;
   S.pickup = false;
   S.out.z = 0;
@@ -198,10 +200,12 @@ export function kill(why: string) {
 function armAction(now: number) {
   if (S.arm === 'KILLED') {
     S.arm = 'SAFE';
+    S.killReason = '';
     note('LATCH RESET');
     beep(520, 60);
   } else if (S.arm === 'SAFE') {
     S.arm = 'ARMED';
+    S.killReason = '';
     S.hold = 0;
     S.pickup = false;
     S.fs = 'OK';
@@ -414,6 +418,16 @@ function dz1(v: number): number {
   return Math.sign(v) * Math.min(1, (a - cfg.dz) / (1 - cfg.dz));
 }
 
+function fcRefuseReason(t: TelemetryData): string | null {
+  if (!(t.flags & 1)) return 'FC: NO IMU';
+  if (Math.abs(t.roll) > 15 || Math.abs(t.pitch) > 15) {
+    return `FC: TILT ${Math.round(Math.max(Math.abs(t.roll), Math.abs(t.pitch)))}° (>15°)`;
+  }
+  if ((t.flags & 8) && t.vbat < 13.2) return `FC: LOW BATT ${t.vbat.toFixed(1)}V`;
+  if (!(t.flags & 4)) return 'FC: NO RC LINK';
+  return null;
+}
+
 function stick(x: number, y: number): [number, number] {
   const m = Math.hypot(x, y);
   if (m <= cfg.dz) return [0, 0];
@@ -507,6 +521,12 @@ function tick(now: number) {
       bump();
     }
     if (S.arm === 'ARMED' && now - armedAt > 500 && (st.killed || st.sid !== armSid)) kill('BRIDGE');
+  }
+  const tlm = liveTlm();
+  if (S.arm === 'ARMED' && now - armedAt > 700 && tlm) {
+    if (tlm.state === 3) kill('FC FAILSAFE');
+    else if (tlm.state === 0) kill(fcRefuseReason(tlm) ?? 'FC DISARMED');
+    else if (tlm.state === 2) kill('FC CALIBRATING');
   }
 
   // 3 · shaping
