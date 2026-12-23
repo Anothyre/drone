@@ -21,7 +21,7 @@ export function Rail() {
   const tlm = liveTlm();
   const fcImuOk = !!tlm && !!(tlm.flags & 1);
   const fcTiltDeg = tlm ? Math.round(Math.max(Math.abs(tlm.roll), Math.abs(tlm.pitch))) : 0;
-  const fcLevelOk = !!tlm && Math.abs(tlm.roll) <= 15 && Math.abs(tlm.pitch) <= 15;
+  const fcLevelOk = !!tlm && Math.abs(tlm.roll) <= 60 && Math.abs(tlm.pitch) <= 60;
   useFrame(() => {
     if (prog.current) prog.current.style.transform = `scaleX(${S.armProg.toFixed(3)})`;
     if (checks.current) checks.current.dataset.deny = String(S.armDeny > 0 && performance.now() - S.armDeny < 350);

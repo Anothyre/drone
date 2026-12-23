@@ -457,12 +457,7 @@ void tryArmFlight() {
         Serial.println("[FLIGHT] ARM REFUSED: IMU not valid");
         return;
     }
-    const float body_roll = -imu.pitch_deg;
-    const float body_pitch = -imu.roll_deg;
-    if (fabsf(body_roll) > 15.0f || fabsf(body_pitch) > 15.0f) {
-        Serial.printf("[FLIGHT] ARM REFUSED: not level (R=%.1f P=%.1f deg)\n", body_roll, body_pitch);
-        return;
-    }
+    // Pre-arm 15-deg tilt check disabled for rig tuning (in-flight >65 deg flip failsafe stays active).
     if (rc_link.command().throttle >= 0.03f) {
         Serial.printf("[FLIGHT] ARM REFUSED: throttle not zero (%.2f)\n", rc_link.command().throttle);
         return;

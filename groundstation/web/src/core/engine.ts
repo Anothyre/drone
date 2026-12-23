@@ -420,9 +420,6 @@ function dz1(v: number): number {
 
 function fcRefuseReason(t: TelemetryData): string | null {
   if (!(t.flags & 1)) return 'FC: NO IMU';
-  if (Math.abs(t.roll) > 15 || Math.abs(t.pitch) > 15) {
-    return `FC: TILT ${Math.round(Math.max(Math.abs(t.roll), Math.abs(t.pitch)))}° (>15°)`;
-  }
   if ((t.flags & 8) && t.vbat < 13.2) return `FC: LOW BATT ${t.vbat.toFixed(1)}V`;
   if (!(t.flags & 4)) return 'FC: NO RC LINK';
   return null;
@@ -621,10 +618,15 @@ function tick(now: number) {
     if (!chord) armLatch = false;
   }
 
-  // 6b · optional RC radio ARM switch (opt-in, uses mapped arm channel, low->high edge + thr 0 + centred)
+  // 6b · optional RC radio ARM switch (opt-in, uses mapped arm channel; OFF clears KILLED latch at thr 0)
   if (P.on && P.rc && cfg.rcArm && P.axes.length > cfg.rcMap.arm.ch) {
     const armVal = (P.axes[cfg.rcMap.arm.ch] ?? -1) * (cfg.rcMap.arm.inv ? -1 : 1);
-    if (armVal < -0.2) rcCh5SeenLow = true;
+    if (armVal < -0.2) {
+      rcCh5SeenLow = true;
+      if (S.arm === 'KILLED' && thr0) {
+        armAction(now);
+      }
+    }
     if (S.arm === 'ARMED' && armVal < 0.0) {
       armAction(now);
     } else if (S.arm === 'SAFE' && rcCh5SeenLow && armVal > 0.5) {
