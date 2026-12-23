@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { S, bump, cfg, setCfg, setTarget, type Cfg } from '../core/engine';
+import { S, bump, cfg, DEFAULT_PID, RIG_PID, loadPid, savePid, sendPid, setCfg, setTarget, type Cfg, type PidParams } from '../core/engine';
 import { link } from '../core/link';
 import { useFrame, useSnap } from './hooks';
 
@@ -132,6 +132,7 @@ function Flag({ label, k }: { label: string; k: 'descent' | 'invR' | 'invP' | 'i
 export function Settings({ open }: { open: boolean }) {
   useSnap();
   const [addr, setAddr] = useState('');
+  const [pid, setPid] = useState<PidParams>(() => loadPid());
   if (!open) return null;
   const apply = () => {
     const [h, p] = addr.trim().split(':');
@@ -141,9 +142,34 @@ export function Settings({ open }: { open: boolean }) {
       setAddr('');
     }
   };
+  const updPid = (k: keyof PidParams, v: string) => {
+    const num = parseFloat(v);
+    if (!Number.isFinite(num)) return;
+    const next = { ...pid, [k]: num };
+    setPid(next);
+    savePid(next);
+  };
+  const applyPreset = (preset: PidParams) => {
+    const next = { ...preset };
+    setPid(next);
+    savePid(next);
+  };
   const pc = (v: number) => `${Math.round(v * 100)}%`;
+  const pidSeq = link.up ? link.st?.pid_seq ?? 0 : 0;
+  const fields: { k: keyof PidParams; label: string; step: string }[] = [
+    { k: 'kp_angle', label: 'ANGLE Kp', step: '0.1' },
+    { k: 'max_angle_deg', label: 'MAX ANG °', step: '1' },
+    { k: 'rp_kp', label: 'RP Kp', step: '0.0001' },
+    { k: 'rp_ki', label: 'RP Ki', step: '0.0001' },
+    { k: 'rp_kd', label: 'RP Kd', step: '0.000005' },
+    { k: 'rp_d_cutoff_hz', label: 'D LPF Hz', step: '1' },
+    { k: 'yaw_kp', label: 'YAW Kp', step: '0.0005' },
+    { k: 'yaw_ki', label: 'YAW Ki', step: '0.0005' },
+    { k: 'max_throttle', label: 'THR CAP', step: '0.02' },
+    { k: 'idle_spin', label: 'IDLE SPIN', step: '0.01' },
+  ];
   return (
-    <div className="drop fixed right-0 top-[45px] z-30 w-[320px] max-w-full space-y-3 border border-line bg-panel p-4 shadow-2xl">
+    <div className="drop fixed right-0 top-[45px] z-30 max-h-[calc(100vh-56px)] w-[380px] max-w-full space-y-3 overflow-y-auto border border-line bg-panel p-4 shadow-2xl">
       <Slide label="THROTTLE CAP" k="cap" min={0.1} max={1} step={0.05} fmt={pc} />
       <Slide label="DEADZONE" k="dz" min={0.02} max={0.25} step={0.01} fmt={pc} />
       <Slide label="EXPO" k="expo" min={0} max={0.8} step={0.05} fmt={pc} />
@@ -155,6 +181,49 @@ export function Settings({ open }: { open: boolean }) {
         <Flag label="INV ROLL" k="invR" />
         <Flag label="INV PITCH" k="invP" />
         <Flag label="INV YAW" k="invY" />
+      </div>
+      <div className="space-y-2 border-t border-line pt-3">
+        <div className="flex items-center justify-between">
+          <span className="lbl !text-fg">FC PID PARAMETERS (LIVE UDP)</span>
+          <span className="num text-[10px] text-mute">{link.up ? `SEQ ${pidSeq}` : 'OFFLINE'}</span>
+        </div>
+        <div className="grid grid-cols-2 gap-x-2.5 gap-y-2">
+          {fields.map((f) => (
+            <label key={f.k} className="flex flex-col gap-0.5">
+              <span className="lbl !text-[9px]">{f.label}</span>
+              <input
+                type="number"
+                step={f.step}
+                value={pid[f.k]}
+                onChange={(e) => updPid(f.k, e.target.value)}
+                className="num w-full border border-line bg-bg px-2 py-1 text-[12px] outline-none focus:border-fg"
+              />
+            </label>
+          ))}
+        </div>
+        <div className="flex gap-1.5 pt-1">
+          <button
+            className="cursor-pointer border border-line px-2.5 py-1.5 text-[10px] tracking-[0.12em] text-mute hover:border-fg hover:text-fg"
+            onClick={() => applyPreset(RIG_PID)}
+          >
+            RIG (Ki=0)
+          </button>
+          <button
+            className="cursor-pointer border border-line px-2.5 py-1.5 text-[10px] tracking-[0.12em] text-mute hover:border-fg hover:text-fg"
+            onClick={() => applyPreset(DEFAULT_PID)}
+          >
+            DEFAULT
+          </button>
+          <button
+            className={`ml-auto px-3 py-1.5 text-[11px] font-semibold tracking-[0.14em] ${
+              link.up ? 'cursor-pointer border border-ok bg-ok text-bg hover:brightness-110' : 'cursor-not-allowed border border-line text-mute'
+            }`}
+            disabled={!link.up}
+            onClick={() => sendPid(pid)}
+          >
+            SEND → FC
+          </button>
+        </div>
       </div>
       <div className="flex gap-1.5 border-t border-line pt-3">
         <input

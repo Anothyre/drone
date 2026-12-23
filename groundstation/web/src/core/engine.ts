@@ -267,7 +267,7 @@ const FLIGHT = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLe
 const OWNED = new Set([...FLIGHT, 'Space', 'Enter', 'Escape', 'ShiftLeft', 'ShiftRight', 'KeyR', 'KeyT', 'KeyL', 'KeyM', 'KeyH', 'Digit1', 'Digit2', 'BracketLeft', 'BracketRight']);
 const typing = (e: KeyboardEvent) => {
   const t = e.target as HTMLInputElement | null;
-  return !!t && t.tagName === 'INPUT' && t.type === 'text';
+  return !!t && t.tagName === 'INPUT' && (t.type === 'text' || t.type === 'number');
 };
 
 function onKeyDown(e: KeyboardEvent) {
@@ -478,4 +478,70 @@ export function start() {
   };
   link.connect();
   setInterval(() => tick(performance.now()), 10);
+}
+
+// ───────────────────────── live FC PID parameters (UDP "TUNE" packet via bridge)
+export interface PidParams {
+  kp_angle: number;
+  rp_kp: number;
+  rp_ki: number;
+  rp_kd: number;
+  rp_d_cutoff_hz: number;
+  yaw_kp: number;
+  yaw_ki: number;
+  max_angle_deg: number;
+  max_throttle: number;
+  idle_spin: number;
+}
+
+export const DEFAULT_PID: PidParams = {
+  kp_angle: 4.5,
+  rp_kp: 0.001,
+  rp_ki: 0.0006,
+  rp_kd: 0.000045,
+  rp_d_cutoff_hz: 20,
+  yaw_kp: 0.003,
+  yaw_ki: 0.0015,
+  max_angle_deg: 25,
+  max_throttle: 0.72,
+  idle_spin: 0.05,
+};
+
+export const RIG_PID: PidParams = {
+  kp_angle: 4.5,
+  rp_kp: 0.0008,
+  rp_ki: 0.0,
+  rp_kd: 0.00003,
+  rp_d_cutoff_hz: 20,
+  yaw_kp: 0.003,
+  yaw_ki: 0.0,
+  max_angle_deg: 20,
+  max_throttle: 0.6,
+  idle_spin: 0.05,
+};
+
+const PID_KEY = 'gs_pid_v1';
+
+export function loadPid(): PidParams {
+  try {
+    const raw = localStorage.getItem(PID_KEY);
+    if (!raw) return { ...DEFAULT_PID };
+    return { ...DEFAULT_PID, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULT_PID };
+  }
+}
+
+export function savePid(p: PidParams) {
+  try {
+    localStorage.setItem(PID_KEY, JSON.stringify(p));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function sendPid(p: PidParams) {
+  savePid(p);
+  link.send({ t: 'pid', ...p });
+  note('PID SENT -> FC');
 }

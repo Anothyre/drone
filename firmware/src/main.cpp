@@ -140,12 +140,20 @@ void runLedSweep(uint32_t step_ms = 35) {
 }
 
 void runBuzzerChirp() {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+    ledcAttachChannel(board_v3::PIN_BUZZER, 2700, 8, 0);
+    ledcWriteChannel(0, 128);
+    delay(80);
+    ledcWriteChannel(0, 0);
+    ledcDetach(board_v3::PIN_BUZZER);
+#else
     ledcSetup(0, 2700, 8);
     ledcAttachPin(board_v3::PIN_BUZZER, 0);
     ledcWrite(0, 128);
     delay(80);
     ledcWrite(0, 0);
     ledcDetachPin(board_v3::PIN_BUZZER);
+#endif
     pinMode(board_v3::PIN_BUZZER, OUTPUT);
     digitalWrite(board_v3::PIN_BUZZER, LOW);
 }
@@ -368,6 +376,42 @@ void disarmAll(FlightState next_state, const char *reason) {
     }
 }
 
+void printPidConfig(Stream &out) {
+    const v2_control::ControlConfig &c = flight_ctrl.config();
+    out.printf("[PID] ang=%.2f maxA=%.0f rp=(%.5f,%.5f,%.6f@%.0fHz) yaw=(%.5f,%.5f) cap=%.2f idle=%.2f\n",
+               c.kp_angle_roll,
+               c.max_angle_deg,
+               c.roll_rate.kp, c.roll_rate.ki, c.roll_rate.kd, c.roll_rate.d_cutoff_hz,
+               c.yaw_rate.kp, c.yaw_rate.ki,
+               c.max_throttle,
+               c.idle_spin_throttle);
+}
+
+void applyPidTune(const PidTuneCommand &t) {
+    v2_control::ControlConfig cfg = flight_ctrl.config();
+    cfg.kp_angle_roll = t.kp_angle;
+    cfg.kp_angle_pitch = t.kp_angle;
+    cfg.roll_rate.kp = t.rp_kp;
+    cfg.roll_rate.ki = t.rp_ki;
+    cfg.roll_rate.kd = t.rp_kd;
+    cfg.roll_rate.d_cutoff_hz = t.rp_d_cutoff_hz;
+    cfg.pitch_rate.kp = t.rp_kp;
+    cfg.pitch_rate.ki = t.rp_ki;
+    cfg.pitch_rate.kd = t.rp_kd;
+    cfg.pitch_rate.d_cutoff_hz = t.rp_d_cutoff_hz;
+    cfg.yaw_rate.kp = t.yaw_kp;
+    cfg.yaw_rate.ki = t.yaw_ki;
+    cfg.max_angle_deg = t.max_angle_deg;
+    cfg.max_throttle = t.max_throttle;
+    cfg.idle_spin_throttle = t.idle_spin;
+    flight_ctrl.setConfig(cfg);
+    if (!motors.isArmed()) {
+        flight_ctrl.reset();
+    }
+    Serial.printf("[PID] LIVE_UPDATE seq=%u ", static_cast<unsigned>(t.seq));
+    printPidConfig(Serial);
+}
+
 void printControlStatus(Stream &out) {
     const ImuData &imu = sensors.imu();
     const float body_roll = -imu.pitch_deg;
@@ -526,44 +570,10 @@ void handleSerialCommand(int ch) {
             disarmAll(FlightState::DISARMED, nullptr);
             Serial.println("[MOTOR] KILL -> DISARMED (1000 us)");
             break;
-        case 'A':
-            if (motors.isCalibrating()) {
-                Serial.println("[MOTOR] REFUSED ARM: calibration active (press SPACE)");
-                break;
-            }
-            flight_control_active = false;
-            flight_ctrl.reset();
-            last_ctrl_out = {};
-            motors.arm();
-            flight_state = FlightState::ARMED;
-            syncMotorLeds();
-            Serial.println("[MOTOR] ARMED (bench cap 20%, 1000 us idle)");
-            break;
-        case 'C': {
-            sensors.refreshPower();
-            const float batt_v = sensors.power().batt_v;
-            if (batt_v >= 2.0f) {
-                disarmAll(FlightState::DISARMED, nullptr);
-                Serial.printf("[MOTOR] CAL REFUSED: disconnect battery first! (batt=%.2f V)\n", batt_v);
-                break;
-            }
-            flight_control_active = false;
-            flight_ctrl.reset();
-            last_ctrl_out = {};
-            motors.startCalibration(false);
-            flight_state = FlightState::CALIBRATING;
-            syncMotorLeds();
-            Serial.println("[MOTOR] CAL_HIGH (2000 us on M1-M4) -> Plug battery NOW, wait for 2 beeps, then press SPACE!");
-            break;
-        }
+        // Motor arm, calibration, and pulse commands require '!'-framed syntax
+        // (!ARM 1, !CAL, !PULSE <1-4>) to prevent accidental triggers from echo or ModemManager.
         case 'c':
             printControlStatus(Serial);
-            break;
-        case '1':
-        case '2':
-        case '3':
-        case '4':
-            handleBenchMotorPulse(static_cast<uint8_t>(ch - '1'));
             break;
         case '+':
         case '=':
@@ -638,6 +648,19 @@ void handleBangCommand(const char *line) {
         Serial.println("[CMD] STOP");
         return;
     }
+    if (strcmp(line, "PID") == 0) {
+        printPidConfig(Serial);
+        return;
+    }
+    if (strcmp(line, "PID RESET") == 0) {
+        flight_ctrl.setConfig(v2_control::ControlConfig{});
+        if (!motors.isArmed()) {
+            flight_ctrl.reset();
+        }
+        Serial.print("[PID] RESET ");
+        printPidConfig(Serial);
+        return;
+    }
     if (strncmp(line, "ARM ", 4) == 0) {
         const int val = atoi(line + 4);
         if (val != 0) {
@@ -656,6 +679,33 @@ void handleBangCommand(const char *line) {
             disarmAll(FlightState::DISARMED, nullptr);
             Serial.println("[CMD] armed=0");
         }
+        return;
+    }
+    if (strcmp(line, "CAL") == 0) {
+        sensors.refreshPower();
+        const float batt_v = sensors.power().batt_v;
+        if (batt_v >= 2.0f) {
+            disarmAll(FlightState::DISARMED, nullptr);
+            Serial.printf("[MOTOR] CAL REFUSED: disconnect battery first! (batt=%.2f V)\n", batt_v);
+            return;
+        }
+        flight_control_active = false;
+        flight_ctrl.reset();
+        last_ctrl_out = {};
+        motors.startCalibration(false);
+        flight_state = FlightState::CALIBRATING;
+        syncMotorLeds();
+        Serial.println("[MOTOR] CAL_HIGH (2000 us on M1-M4) -> Plug battery NOW, wait for 2 beeps, then press SPACE or send !STOP!");
+        return;
+    }
+    if (strncmp(line, "PULSE ", 6) == 0) {
+        char *endp = nullptr;
+        const long ch = strtol(line + 6, &endp, 10);
+        if (endp == line + 6 || ch < 1 || ch > 4) {
+            Serial.println("[MOTOR] REFUSED PULSE: channel must be 1..4");
+            return;
+        }
+        handleBenchMotorPulse(static_cast<uint8_t>(ch - 1));
         return;
     }
     if (strncmp(line, "MOT ", 4) == 0) {
@@ -805,6 +855,10 @@ void loop() {
         Serial.println("[CMD] watchdog=STOP");
     }
     rc_link.poll();
+    PidTuneCommand tune{};
+    if (rc_link.consumeTune(tune)) {
+        applyPidTune(tune);
+    }
     sensors.update();
 
     const uint32_t now_us = micros();

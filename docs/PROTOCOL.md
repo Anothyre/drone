@@ -86,7 +86,32 @@ All packets are **little-endian**, **packed** (no padding), and protected with *
 
 ---
 
-## 3. Reference CRC-16-IBM
+## 3. Live PID Tuning Uplink (Ground Station -> ESP32-S3)
+
+- **Destination:** `192.168.4.1:14550` (same UDP port as control uplink; discriminated by packet length `48` bytes and magic `"TUNE"`)
+- **Reliability:** Sent `3×` per click; firmware deduplicates by `seq`
+- **Size:** `48 bytes`
+- **Struct format:** `<I H 10f H`
+
+| Offset | Type | Field | Clamped Range | Description |
+|---:|---|---|---:|---|
+| 0 | `uint32` | `magic` | `0x54554E45` | Fixed `"TUNE"` |
+| 4 | `uint16` | `seq` | `0..65535` | Deduplication sequence counter |
+| 6 | `float32` | `kp_angle` | `0.5 .. 12.0` | Outer Angle-P gain (`dps/deg`, roll & pitch) |
+| 10 | `float32` | `rp_kp` | `0.0 .. 0.01` | Roll/Pitch rate `Kp` |
+| 14 | `float32` | `rp_ki` | `0.0 .. 0.01` | Roll/Pitch rate `Ki` |
+| 18 | `float32` | `rp_kd` | `0.0 .. 0.001` | Roll/Pitch rate `Kd` |
+| 22 | `float32` | `rp_d_cutoff_hz` | `5.0 .. 45.0` | Roll/Pitch D-term LPF cutoff (`Hz`) |
+| 26 | `float32` | `yaw_kp` | `0.0 .. 0.02` | Yaw rate `Kp` |
+| 30 | `float32` | `yaw_ki` | `0.0 .. 0.02` | Yaw rate `Ki` |
+| 34 | `float32` | `max_angle_deg` | `5.0 .. 45.0` | Outer loop angle limit (`deg`) |
+| 38 | `float32` | `max_throttle` | `0.15 .. 0.72` | 4S thermal ceiling (normalized) |
+| 42 | `float32` | `idle_spin` | `0.04 .. 0.15` | Active idle spin floor (normalized) |
+| 46 | `uint16` | `crc16` | CRC-16-IBM | Over all 48 bytes with bytes `[46:48] = 0` |
+
+---
+
+## 4. Reference CRC-16-IBM
 
 ```python
 def crc16_ibm(data: bytes) -> int:

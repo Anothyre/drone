@@ -65,6 +65,50 @@ void UdpLink::poll() {
         uint8_t raw[64] = {};
         const size_t to_read = (static_cast<size_t>(pkt_len) < sizeof(raw)) ? static_cast<size_t>(pkt_len) : sizeof(raw);
         const int n = udp_.read(raw, to_read);
+        if (pkt_len == static_cast<int>(TUNE_PACKET_SIZE) && n == static_cast<int>(TUNE_PACKET_SIZE)) {
+            TunePacketWire tw{};
+            memcpy(&tw, raw, TUNE_PACKET_SIZE);
+            if (tw.magic != TUNE_MAGIC) {
+                ++cmd_.rx_bad_magic;
+                continue;
+            }
+            uint8_t crc_buf[TUNE_PACKET_SIZE] = {};
+            memcpy(crc_buf, raw, TUNE_PACKET_SIZE);
+            crc_buf[TUNE_PACKET_SIZE - 2] = 0;
+            crc_buf[TUNE_PACKET_SIZE - 1] = 0;
+            if (tw.crc16 != crc16Ibm(crc_buf, TUNE_PACKET_SIZE)) {
+                ++cmd_.rx_bad_crc;
+                continue;
+            }
+            const bool finite_ok =
+                isfinite(tw.kp_angle) && isfinite(tw.rp_kp) && isfinite(tw.rp_ki) &&
+                isfinite(tw.rp_kd) && isfinite(tw.rp_d_cutoff_hz) && isfinite(tw.yaw_kp) &&
+                isfinite(tw.yaw_ki) && isfinite(tw.max_angle_deg) && isfinite(tw.max_throttle) &&
+                isfinite(tw.idle_spin);
+            if (!finite_ok) {
+                ++cmd_.rx_bad_crc;
+                continue;
+            }
+            peer_ip_ = udp_.remoteIP();
+            has_peer_ = true;
+            if (tw.seq == last_tune_seq_) {
+                continue;  // Dedupe repeated UDP sends
+            }
+            last_tune_seq_ = tw.seq;
+            tune_.seq = tw.seq;
+            tune_.kp_angle = clampf(tw.kp_angle, 0.5f, 12.0f);
+            tune_.rp_kp = clampf(tw.rp_kp, 0.0f, 0.01f);
+            tune_.rp_ki = clampf(tw.rp_ki, 0.0f, 0.01f);
+            tune_.rp_kd = clampf(tw.rp_kd, 0.0f, 0.001f);
+            tune_.rp_d_cutoff_hz = clampf(tw.rp_d_cutoff_hz, 5.0f, 45.0f);
+            tune_.yaw_kp = clampf(tw.yaw_kp, 0.0f, 0.02f);
+            tune_.yaw_ki = clampf(tw.yaw_ki, 0.0f, 0.02f);
+            tune_.max_angle_deg = clampf(tw.max_angle_deg, 5.0f, 45.0f);
+            tune_.max_throttle = clampf(tw.max_throttle, 0.15f, 0.72f);  // 4S thermal hard cap
+            tune_.idle_spin = clampf(tw.idle_spin, 0.04f, 0.15f);
+            tune_pending_ = true;
+            continue;
+        }
         if (pkt_len != static_cast<int>(PACKET_SIZE) || n != static_cast<int>(PACKET_SIZE)) {
             ++cmd_.rx_bad_len;
             continue;
@@ -123,6 +167,15 @@ void UdpLink::poll() {
         cmd_.rx_pps = 0;
         clearSticks();
     }
+}
+
+bool UdpLink::consumeTune(PidTuneCommand &out) {
+    if (!tune_pending_) {
+        return false;
+    }
+    out = tune_;
+    tune_pending_ = false;
+    return true;
 }
 
 bool UdpLink::sendTelemetry(uint16_t telem_port, const TelemetryPacketWire &pkt_in) {

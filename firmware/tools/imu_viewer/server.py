@@ -622,11 +622,20 @@ class TelemetryHub:
         ser.timeout = 0.25
         ser.rtscts = False
         ser.dsrdtr = False
-        ser.rts = False
-        ser.dtr = False
-        ser.open()
-        ser.rts = False
-        ser.dtr = False
+        if sys.platform == "win32":
+            ser.rts = False
+            ser.dtr = False
+            ser.open()
+            ser.rts = False
+            ser.dtr = False
+        else:
+            # Avoid toggling DTR/RTS into the ESP32-S3 USB-Serial/JTAG reset state on POSIX.
+            ser.open()
+            import termios
+            fd = ser.fileno()
+            attrs = termios.tcgetattr(fd)
+            attrs[2] &= ~termios.HUPCL
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
         return ser
 
     def _run_serial(self) -> None:
@@ -727,6 +736,14 @@ def make_handler(hub: TelemetryHub, board_json_bytes: bytes | None, board_stl_by
                         self._send_bytes(board_stl_bytes, "application/octet-stream", "public, max-age=3600")
                     else:
                         self._serve_file(STL_FALLBACK_PATH, "application/octet-stream", "public, max-age=3600")
+                elif route.startswith("/vendor/"):
+                    vendor_root = (INDEX_PATH.parent / "vendor").resolve()
+                    rel = route[len("/vendor/"):]
+                    target = (vendor_root / rel).resolve()
+                    if vendor_root in target.parents and target.is_file():
+                        self._serve_file(target, "text/javascript; charset=utf-8", "public, max-age=86400")
+                    else:
+                        self.send_error(HTTPStatus.NOT_FOUND)
                 elif route == "/events":
                     self._serve_sse()
                 else:

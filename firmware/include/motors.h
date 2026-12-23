@@ -9,7 +9,7 @@
  */
 class MotorBank {
 public:
-    static constexpr uint32_t PWM_FREQ_HZ = 50;
+    static constexpr uint32_t PWM_FREQ_HZ = 250;  // 4 ms period: 5x lower lag than 50 Hz, safe for generic 40A PWM ESCs & 2000 us cal
     static constexpr uint8_t PWM_RES_BITS = 14;
     static constexpr uint16_t PWM_MIN_US = 1000;
     static constexpr uint16_t PWM_MAX_US = 2000;

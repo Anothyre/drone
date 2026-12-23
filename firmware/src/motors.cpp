@@ -22,8 +22,12 @@ void MotorBank::begin() {
     digitalWrite(board_v3::PIN_LED_ERROR, LOW);
 
     for (uint8_t i = 0; i < 4; ++i) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+        ledcAttachChannel(board_v3::MOTOR_PINS[i], PWM_FREQ_HZ, PWM_RES_BITS, LEDC_CHANNELS[i]);
+#else
         ledcSetup(LEDC_CHANNELS[i], PWM_FREQ_HZ, PWM_RES_BITS);
         ledcAttachPin(board_v3::MOTOR_PINS[i], LEDC_CHANNELS[i]);
+#endif
     }
     writeAllIdle();
 }
@@ -76,7 +80,11 @@ void MotorBank::writeChannelUs(uint8_t idx, uint16_t pulse_us) {
     const float period_us = 1000000.0f / static_cast<float>(PWM_FREQ_HZ);
     const uint32_t full_scale = 1UL << PWM_RES_BITS;
     const uint32_t duty = static_cast<uint32_t>(lroundf((pulse_us * full_scale) / period_us));
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+    ledcWriteChannel(LEDC_CHANNELS[idx], duty);
+#else
     ledcWrite(LEDC_CHANNELS[idx], duty);
+#endif
 }
 
 void MotorBank::writeAllIdle() {

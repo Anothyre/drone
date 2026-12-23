@@ -15,10 +15,10 @@ import serial
 def print_help() -> None:
     print(
         "\n=== Stage 2 Motor Bench Console ===\n"
-        "  [SPACE] / [x] / [0] : NOT-AUS (sofort DISARM + 1000 us auf allen 4 Motoren)\n"
-        "  [Shift + A]         : ARM (Schaltet M1-M4 scharf, 1000 us Leerlauf, Cap 20%)\n"
-        "  [Shift + C]         : ESC-Kalibrierung (2000 us High, NUR ohne Akku!)\n"
-        "  [1] [2] [3] [4]     : Einzelmotor-Impuls (2 s mit sanfter Rampe)\n"
+        "  [SPACE] / [x] / [0] : NOT-AUS (sofort !STOP -> DISARM + 1000 us auf allen 4 Motoren)\n"
+        "  [Shift + A]         : ARM (!ARM 1 -> M1-M4 scharf, 1000 us Leerlauf, Cap 20%)\n"
+        "  [Shift + C]         : ESC-Kalibrierung (!CAL -> 2000 us High, NUR ohne Akku!)\n"
+        "  [1] [2] [3] [4]     : Einzelmotor-Impuls (!PULSE 1-4, 2 s mit sanfter Rampe)\n"
         "  [+] / [-]           : Bench-Gas +/- 2% (Bereich 6% bis max 20%)\n"
         "  [p]                 : Akku-Spannung, Sensoren & Motor-Status anzeigen\n"
         "  [h]                 : Hilfe anzeigen\n"
@@ -94,7 +94,7 @@ def main() -> int:
                 print_help()
                 continue
             if ch in (" ", "x", "X", "0"):
-                ser.write(b" ")
+                ser.write(b"!STOP\n")
                 ser.flush()
                 continue
             if ch in ("p", "P"):
@@ -102,21 +102,25 @@ def main() -> int:
                 ser.flush()
                 continue
             if ch == "A":
-                ser.write(b"A")
+                ser.write(b"!ARM 1\n")
                 ser.flush()
                 continue
             if ch == "C":
-                ser.write(b"C")
+                ser.write(b"!CAL\n")
                 ser.flush()
                 continue
-            if ch in ("1", "2", "3", "4", "+", "-", "=", "_", "m", "M", "b", "l", "r"):
+            if ch in ("1", "2", "3", "4"):
+                ser.write(f"!PULSE {ch}\n".encode("ascii"))
+                ser.flush()
+                continue
+            if ch in ("+", "-", "=", "_", "m", "M", "b", "l", "r"):
                 ser.write(ch.encode("ascii"))
                 ser.flush()
     except KeyboardInterrupt:
         pass
     finally:
         try:
-            ser.write(b" ")
+            ser.write(b"!STOP\n")
             ser.flush()
             time.sleep(0.05)
         except Exception:

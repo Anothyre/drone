@@ -28,6 +28,23 @@ struct RcCommand {
 };
 
 /**
+ * Live PID / limit tuning update received via 48-byte UDP "TUNE" packet on port 14550.
+ */
+struct PidTuneCommand {
+    uint16_t seq = 0;
+    float kp_angle = 4.5f;
+    float rp_kp = 0.0010f;
+    float rp_ki = 0.0006f;
+    float rp_kd = 0.000045f;
+    float rp_d_cutoff_hz = 20.0f;
+    float yaw_kp = 0.0030f;
+    float yaw_ki = 0.0015f;
+    float max_angle_deg = 25.0f;
+    float max_throttle = 0.72f;
+    float idle_spin = 0.05f;
+};
+
+/**
  * Non-blocking UDP control uplink (port 14550, 29 B) and telemetry downlink (port 14551, 80 B).
  * Uses CRC-16-IBM on both directions and enforces a link-loss failsafe timeout on the uplink.
  */
@@ -37,6 +54,8 @@ public:
     static constexpr size_t PACKET_SIZE = 29;
     static constexpr uint32_t TELEM_MAGIC = 0x54454C4DUL;  // "TELM" (downlink)
     static constexpr size_t TELEM_PACKET_SIZE = 80;
+    static constexpr uint32_t TUNE_MAGIC = 0x54554E45UL;   // "TUNE" (live PID uplink)
+    static constexpr size_t TUNE_PACKET_SIZE = 48;
 
     // Packed 80-byte binary telemetry packet: <I H I 4f 3f 3f 4f 4H B B H H
     struct __attribute__((packed)) TelemetryPacketWire {
@@ -70,6 +89,7 @@ public:
     bool begin(uint16_t port);
     void stop();
     void poll();
+    bool consumeTune(PidTuneCommand &out);
     bool sendTelemetry(uint16_t telem_port, const TelemetryPacketWire &pkt_in);
 
     const RcCommand &command() const { return cmd_; }
@@ -96,6 +116,24 @@ private:
     };
     static_assert(sizeof(ControlPacketWire) == PACKET_SIZE, "control_packet_t must be 29 bytes");
 
+    // Packed 48-byte binary live-tuning packet: <I H 10f H
+    struct __attribute__((packed)) TunePacketWire {
+        uint32_t magic;
+        uint16_t seq;
+        float kp_angle;
+        float rp_kp;
+        float rp_ki;
+        float rp_kd;
+        float rp_d_cutoff_hz;
+        float yaw_kp;
+        float yaw_ki;
+        float max_angle_deg;
+        float max_throttle;
+        float idle_spin;
+        uint16_t crc16;
+    };
+    static_assert(sizeof(TunePacketWire) == TUNE_PACKET_SIZE, "tune_packet_t must be 48 bytes");
+
     static float clampf(float val, float lo, float hi);
     void clearSticks();
 
@@ -110,4 +148,7 @@ private:
     uint32_t pps_window_ms_ = 0;
     uint16_t pps_counter_ = 0;
     RcCommand cmd_{};
+    bool tune_pending_ = false;
+    uint16_t last_tune_seq_ = 0xFFFF;
+    PidTuneCommand tune_{};
 };

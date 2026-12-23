@@ -48,6 +48,31 @@ def build_control_packet(seq: int, x: float, y: float, z: float, yaw: float, mod
     return body + struct.pack("<H", crc16_ibm(body + b"\x00\x00"))
 
 
+TUNE_MAGIC = 0x54554E45  # "TUNE"
+TUNE_STRUCT = struct.Struct("<IH10f")  # 46 bytes + 2-byte CRC16 = 48 bytes
+
+
+def build_tune_packet(
+    seq: int,
+    kp_angle: float,
+    rp_kp: float,
+    rp_ki: float,
+    rp_kd: float,
+    rp_d_cutoff_hz: float,
+    yaw_kp: float,
+    yaw_ki: float,
+    max_angle_deg: float,
+    max_throttle: float,
+    idle_spin: float,
+) -> bytes:
+    body = TUNE_STRUCT.pack(
+        TUNE_MAGIC, seq & 0xFFFF,
+        kp_angle, rp_kp, rp_ki, rp_kd, rp_d_cutoff_hz,
+        yaw_kp, yaw_ki, max_angle_deg, max_throttle, idle_spin,
+    )
+    return body + struct.pack("<H", crc16_ibm(body + b"\x00\x00"))
+
+
 TELEM_MAGIC = 0x54454C4D  # "TELM"
 TELEM_STRUCT = struct.Struct("<I H I 4f 3f 3f 4f 4H B B H H")  # 80 bytes
 
@@ -158,6 +183,8 @@ class Core:
         self.last_pkt, self.last_mode = b"", 0
         self.log = FlightLog()
         self.tlm_n, self.tlm_t, self.tlm_hex, self.tlm = 0, 0.0, "", None
+        self.pid_seq = 0
+        self.pid_last = None
         self.stop = threading.Event()
         self.sid = int(time.time() * 1000) & 0xFFFFFF           # lets the UI detect a bridge restart
 
@@ -201,6 +228,36 @@ class Core:
             if "log" in m:
                 self.log.set(bool(m["log"]))
 
+    def send_pid(self, m):
+        with self.lock:
+            p = (
+                clamp(fin(m.get("kp_angle", 4.5)), 0.5, 12.0),
+                clamp(fin(m.get("rp_kp", 0.0010)), 0.0, 0.01),
+                clamp(fin(m.get("rp_ki", 0.0006)), 0.0, 0.01),
+                clamp(fin(m.get("rp_kd", 0.000045)), 0.0, 0.001),
+                clamp(fin(m.get("rp_d_cutoff_hz", 20.0)), 5.0, 45.0),
+                clamp(fin(m.get("yaw_kp", 0.0030)), 0.0, 0.02),
+                clamp(fin(m.get("yaw_ki", 0.0015)), 0.0, 0.02),
+                clamp(fin(m.get("max_angle_deg", 25.0)), 5.0, 45.0),
+                clamp(fin(m.get("max_throttle", 0.72)), 0.15, 0.72),
+                clamp(fin(m.get("idle_spin", 0.05)), 0.04, 0.15),
+            )
+            self.pid_seq = (self.pid_seq + 1) & 0xFFFF
+            seq = self.pid_seq
+            self.pid_last = p
+            target = self.target
+        pkt = build_tune_packet(seq, *p)
+        for _ in range(3):
+            try:
+                self.sock.sendto(pkt, target)
+            except OSError as e:
+                with self.lock:
+                    self.err += 1
+                    self.last_err = str(e)
+                break
+            time.sleep(0.005)
+        print(f"\n[gs] PID -> {target[0]}:{target[1]} seq={seq} ang={p[0]:.2f} rp=({p[1]:.5f},{p[2]:.5f},{p[3]:.6f}@{p[4]:.0f}Hz) yaw=({p[5]:.5f},{p[6]:.5f}) maxA={p[7]:.0f} cap={p[8]:.2f} idle={p[9]:.2f}", flush=True)
+
     def snapshot(self):
         with self.lock:
             return {"t": "st", "sid": self.sid, "seq": self.seq, "hz": round(self.hz, 2), "jit": round(self.jit, 2),
@@ -208,6 +265,7 @@ class Core:
                     "host": self.target[0], "port": self.target[1], "cap": self.cap, "fs": self.fs,
                     "armed": self.armed, "killed": self.killed, "mode": self.last_mode,
                     "hex": self.last_pkt.hex(), "log": self.log.name, "rows": self.log.n,
+                    "pid_seq": self.pid_seq,
                     "tlm": {"n": self.tlm_n, "hex": self.tlm_hex, "data": self.tlm,
                             "age": round(time.perf_counter() - self.tlm_t, 2) if self.tlm_n else None}}
 
@@ -391,6 +449,8 @@ async def amain(args):
                     core.fire(int(m.get("id", 0)))
                 elif t == "cfg":
                     core.configure(m)
+                elif t == "pid":
+                    core.send_pid(m)
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, asyncio.LimitOverrunError, ConnectionError, ValueError, OSError):
             pass
         finally:

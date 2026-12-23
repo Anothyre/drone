@@ -39,6 +39,7 @@ export interface BridgeStatus {
   hex: string;
   log: string | null;
   rows: number;
+  pid_seq?: number;
   // Downlink (UDP 14551) decoded by decode_telemetry() in bridge.py.
   tlm: { n: number; age: number | null; hex: string; data: TelemetryData | null };
 }
