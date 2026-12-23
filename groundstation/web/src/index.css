@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+/* System fonts only: on the drone's SoftAP the laptop has no internet. */
+@theme {
+  --color-bg: #08090a;
+  --color-panel: #0e1012;
+  --color-line: #23272b;
+  --color-mute: #636b73;
+  --color-fg: #e9e6df;
+  --color-ok: #c8ff3e;
+  --color-hot: #ff5a1f;
+  --color-kill: #ff2b2b;
+  --color-warn: #ffb224;
+  --font-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, Consolas, "SF Mono", Menlo, monospace;
+  --font-din: Bahnschrift, "DIN Alternate", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background: var(--color-bg);
+}
+
+body {
+  color: var(--color-fg);
+  font-family: var(--font-din);
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+.lbl {
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--color-mute);
+  white-space: nowrap;
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "zero" 1;
+}
+
+/* faint engineering grid */
+.grid-bg {
+  background-image: radial-gradient(rgb(255 255 255 / 0.045) 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+
+.hazard {
+  background-image: repeating-linear-gradient(135deg, rgb(255 43 43 / 0.22) 0 5px, transparent 5px 10px);
+}
+
+.hazard-solid {
+  background-image: repeating-linear-gradient(135deg, #0a0000 0 9px, var(--color-kill) 9px 18px);
+}
+
+/* segmented switch */
+.seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+}
+.seg > button {
+  padding: 9px 12px;
+  font-size: 13px;
+  letter-spacing: 0.12em;
+  color: var(--color-mute);
+  transition: color 0.12s, background 0.12s;
+  cursor: pointer;
+}
+.seg > button + button {
+  border-left: 1px solid var(--color-line);
+}
+.seg > button:hover {
+  color: var(--color-fg);
+}
+.seg > button[data-on="true"] {
+  background: var(--color-fg);
+  color: var(--color-bg);
+}
+
+.key {
+  display: inline-block;
+  min-width: 20px;
+  padding: 2px 5px;
+  border: 1px solid var(--color-line);
+  border-bottom-width: 2px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.2;
+  text-align: center;
+  color: var(--color-fg);
+  background: var(--color-panel);
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+.blink {
+  animation: blink 0.7s steps(2, jump-none) infinite;
+}
+
+@keyframes alarm {
+  0%,
+  100% {
+    box-shadow: inset 0 0 0 3px var(--alarm), inset 0 0 90px -30px var(--alarm);
+  }
+  50% {
+    box-shadow: inset 0 0 0 3px transparent, inset 0 0 40px -30px var(--alarm);
+  }
+}
+.alarm {
+  animation: alarm 0.8s ease-in-out infinite;
+}
+
+@keyframes drop {
+  from {
+    transform: translateY(-8px);
+    opacity: 0;
+  }
+}
+.drop {
+  animation: drop 0.18s ease-out;
+}
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2px;
+  background: var(--color-line);
+  outline: none;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 8px;
+  height: 16px;
+  background: var(--color-fg);
+  cursor: ew-resize;
+}
+input[type="range"]::-moz-range-thumb {
+  width: 8px;
+  height: 16px;
+  border: 0;
+  border-radius: 0;
+  background: var(--color-fg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .alarm,
+  .blink {
+    animation-duration: 2s;
+  }
+}
