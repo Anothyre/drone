@@ -4,9 +4,15 @@ Standalone offline PID auto-sweep for TOP/GND Flight Controller V3.
 Pure Python stdlib - no browser, no bridge.py, no internet needed.
 
 Connects directly to 192.168.4.1:14550 (uplink + TUNE) and 0.0.0.0:14551 (TELM).
-Runs 6 PID configurations (Ki=0 for non-final battery mount) with optional mini step pulses,
-logs full 50 Hz telemetry to logs/sweep_YYYYMMDD_HHMMSS.csv, and prints a ranked summary.
+Presets:
+  - round2 (default): 8 configs (R2_REF_A at start + R2_REF_B at end for drift check) with:
+      1. Active Calm-Gate before every config (waits for |gx|,|gy| < 4 dps for 1.0 s, cap 4.0 s)
+      2. Zero-net-momentum doublet steps (+step -> -step) to prevent rope pendulum buildup
+      3. High-pass detrended hover RMS (HP_R, HP_P) immune to slow rope sway
+      4. Pre-step baseline normalization (0.5 s immediately before each doublet)
+  - round1: original 6 wide-range discovery configs.
 
+Logs full 50 Hz telemetry to logs/sweep_YYYYMMDD_HHMMSS.csv and prints a composite scorecard.
 Emergency KILL at any time: SPACE, q, or Ctrl+C.
 """
 from __future__ import annotations
@@ -30,8 +36,8 @@ CTRL_MAGIC = 0x44524F4E  # "DRON" (29 B)
 TUNE_MAGIC = 0x54554E45  # "TUNE" (48 B)
 TELM_MAGIC = 0x54454C4D  # "TELM" (80 B)
 
-CTRL_STRUCT = struct.Struct("<IHIffffB")      # 27 B + 2 B CRC16 = 29 B
-TUNE_STRUCT = struct.Struct("<IH10f")         # 46 B + 2 B CRC16 = 48 B
+CTRL_STRUCT = struct.Struct("<IHIffffB")           # 27 B + 2 B CRC16 = 29 B
+TUNE_STRUCT = struct.Struct("<IH10f")              # 46 B + 2 B CRC16 = 48 B
 TELM_STRUCT = struct.Struct("<IHI4f3f3f4f4HBBHH")  # 80 B
 
 EV_NONE = 0
@@ -43,6 +49,12 @@ PERIOD_S = 1.0 / RATE_HZ
 TELEM_PORT = 14551
 MAX_TILT_DEG = 40.0
 TLM_TIMEOUT_S = 1.0
+
+# Active Calm-Gate parameters
+CALM_GYRO_DPS = 4.0
+CALM_MIN_TICKS = int(1.5 * RATE_HZ)   # minimum settle before checking
+CALM_HOLD_TICKS = int(1.0 * RATE_HZ)  # must stay calm for 1.0 s straight
+CALM_MAX_TICKS = int(4.0 * RATE_HZ)   # hard cap so a windy rope never stalls
 
 
 @dataclass(frozen=True)
@@ -60,7 +72,7 @@ class PidCfg:
     idle: float = 0.05
 
 
-SWEEP_CONFIGS: list[PidCfg] = [
+ROUND1_CONFIGS: list[PidCfg] = [
     PidCfg("BASE_SOFT", 4.5, 0.0010, 0.0, 0.000035, 16.0),
     PidCfg("MID_BAL",   4.5, 0.0014, 0.0, 0.000045, 16.0),
     PidCfg("HIGH_PD",   4.5, 0.0018, 0.0, 0.000055, 16.0),
@@ -68,6 +80,22 @@ SWEEP_CONFIGS: list[PidCfg] = [
     PidCfg("LPF_12",    4.5, 0.0014, 0.0, 0.000045, 12.0),
     PidCfg("SOFT_ANG",  3.5, 0.0014, 0.0, 0.000045, 16.0),
 ]
+
+ROUND2_CONFIGS: list[PidCfg] = [
+    PidCfg("R2_REF_A",  4.5, 0.0014, 0.0000, 0.000045, 12.0, yaw_kp=0.0030, yaw_ki=0.0000),
+    PidCfg("R2_ANG40",  4.0, 0.0014, 0.0000, 0.000045, 12.0, yaw_kp=0.0030, yaw_ki=0.0000),
+    PidCfg("R2_ANG35",  3.5, 0.0014, 0.0000, 0.000045, 12.0, yaw_kp=0.0030, yaw_ki=0.0000),
+    PidCfg("R2_CRISP",  4.5, 0.0015, 0.0000, 0.000050, 12.0, yaw_kp=0.0040, yaw_ki=0.0000),
+    PidCfg("R2_SMOOTH", 4.0, 0.0012, 0.0000, 0.000042, 10.0, yaw_kp=0.0025, yaw_ki=0.0000),
+    PidCfg("R2_D55",    4.0, 0.0014, 0.0000, 0.000055, 12.0, yaw_kp=0.0035, yaw_ki=0.0000),
+    PidCfg("R2_WITH_I", 4.0, 0.0014, 0.0004, 0.000045, 12.0, yaw_kp=0.0030, yaw_ki=0.0010),
+    PidCfg("R2_REF_B",  4.5, 0.0014, 0.0000, 0.000045, 12.0, yaw_kp=0.0030, yaw_ki=0.0000),
+]
+
+PRESETS = {
+    "round1": ROUND1_CONFIGS,
+    "round2": ROUND2_CONFIGS,
+}
 
 
 def crc16_ibm(data: bytes) -> int:
@@ -163,54 +191,180 @@ def send_abort_burst(sock: socket.socket, target: tuple[str, int], seq: int) -> 
     return seq
 
 
-def print_summary(stats_by_cfg: dict[str, list[dict]], csv_path: Path) -> None:
-    print("\n\n=== AUTO-SWEEP ERGEBNIS (sortiert nach Roll+Pitch RMS) ===")
+def _rms(vals: list[float]) -> float:
+    if not vals:
+        return 0.0
+    m = sum(vals) / len(vals)
+    return math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals))
+
+
+def _hp_rms(vals: list[float], alpha: float = 0.15) -> float:
+    """1st-order EMA high-pass RMS (alpha=0.15 @ 50 Hz ~ 1.4 Hz cutoff) separating fast PID jitter from slow rope sway."""
+    if len(vals) < 3:
+        return 0.0
+    ema = vals[0]
+    hp = []
+    for v in vals:
+        ema += alpha * (v - ema)
+        hp.append(v - ema)
+    # Skip first 10 ticks of EMA warmup
+    trimmed = hp[10:] if len(hp) > 20 else hp
+    return math.sqrt(sum(h * h for h in trimmed) / len(trimmed))
+
+
+def compute_cfg_metrics(entries: list[tuple[str, dict]], step_amp: float, target_deg: float) -> dict:
+    # Exclude SWEEP_CALM ticks from all metrics!
+    active = [(ph, s) for ph, s in entries if ph != "SWEEP_CALM"]
+    calm_ticks = sum(1 for ph, _ in entries if ph == "SWEEP_CALM")
+    hov = [s for ph, s in active if ph == "SWEEP_HOVER"]
+    if not hov:
+        hov = [s for _, s in active]
+
+    hov_r = _rms([s["roll"] for s in hov])
+    hov_p = _rms([s["pitch"] for s in hov])
+    hp_r = _hp_rms([s["roll"] for s in hov])
+    hp_p = _hp_rms([s["pitch"] for s in hov])
+    gy_hov = _rms([s["gy"] for s in hov])
+    sp_hov = sum(
+        max(s["m1"], s["m2"], s["m3"], s["m4"]) - min(s["m1"], s["m2"], s["m3"], s["m4"])
+        for s in hov
+    ) / len(hov) if hov else 0.0
+
+    def doublet_metrics(pos_phase: str, neg_phase: str, settle_phase: str, axis: str) -> tuple[float, float]:
+        pos_idxs = [i for i, (ph, _) in enumerate(active) if ph == pos_phase]
+        if not pos_idxs:
+            return 0.0, 0.0
+        i0 = pos_idxs[0]
+        # Pre-step baseline: 0.5 s (25 ticks) immediately before the +step starts
+        pre_slice = active[max(0, i0 - 25):i0]
+        base = (
+            sum(s[axis] for _, s in pre_slice) / len(pre_slice)
+            if pre_slice
+            else active[i0][1][axis]
+        )
+        i_pos_end = pos_idxs[-1] + 1
+        pos_deltas = [active[i][1][axis] - base for i in range(i0, min(len(active), i_pos_end + 8))]
+        pk = max(pos_deltas, key=abs) if pos_deltas else 0.0
+        sgn = 1.0 if pk >= 0 else -1.0
+
+        # Back-overshoot after the -step (or +step in round1) finishes
+        neg_idxs = [i for i, (ph, _) in enumerate(active) if ph == neg_phase]
+        if neg_idxs:
+            i_end = neg_idxs[-1] + 1
+            rec_sgn = -sgn  # after negative leg returns to 0, overshoot is in +sgn direction
+        else:
+            i_end = i_pos_end
+            rec_sgn = sgn
+
+        settle_vals = [
+            (s[axis] - base) * rec_sgn
+            for ph, s in active[i_end:min(len(active), i_end + 80)]
+            if ph == settle_phase
+        ]
+        back_os = min(settle_vals) if settle_vals else 0.0
+        return pk, back_os
+
+    r_pk, r_os = doublet_metrics("SWEEP_STEP_R+", "SWEEP_STEP_R-", "SWEEP_SETTLE_R", "roll")
+    if r_pk == 0.0:
+        r_pk, r_os = doublet_metrics("SWEEP_STEP_R", "", "SWEEP_SETTLE_R", "roll")
+    p_pk, p_os = doublet_metrics("SWEEP_STEP_P+", "SWEEP_STEP_P-", "SWEEP_SETTLE_P", "pitch")
+    if p_pk == 0.0:
+        p_pk, p_os = doublet_metrics("SWEEP_STEP_P", "", "SWEEP_SETTLE_P", "pitch")
+
+    yaw_vals = [s["gz"] for ph, s in active if ph in ("SWEEP_STEP_Y+", "SWEEP_STEP_Y-", "SWEEP_STEP_Y")]
+    gz_pk = max(yaw_vals, key=abs) if yaw_vals else 0.0
+
+    sat_lo = sum(1 for _, s in active if min(s["m1"], s["m2"], s["m3"], s["m4"]) <= 1055)
+    sat_hi = sum(1 for _, s in active if max(s["m1"], s["m2"], s["m3"], s["m4"]) >= 1715)
+
+    if step_amp > 0.0:
+        score = (
+            (hp_r + hp_p) * 3.0
+            + (abs(r_os) + abs(p_os)) * 0.4
+            + (sp_hov / 200.0)
+            + abs(abs(r_pk) - target_deg) * 0.15
+            + abs(abs(p_pk) - target_deg) * 0.15
+        )
+    else:
+        score = (hp_r + hp_p) * 3.0 + (sp_hov / 200.0)
+
+    return {
+        "n": len(active),
+        "calm_s": calm_ticks / RATE_HZ,
+        "hov_r": hov_r,
+        "hov_p": hov_p,
+        "hp_r": hp_r,
+        "hp_p": hp_p,
+        "gy_hov": gy_hov,
+        "sp_hov": sp_hov,
+        "r_pk": r_pk,
+        "r_os": r_os,
+        "p_pk": p_pk,
+        "p_os": p_os,
+        "gz_pk": gz_pk,
+        "sat_lo": sat_lo,
+        "sat_hi": sat_hi,
+        "score": score,
+    }
+
+
+def print_summary(stats_by_cfg: dict[str, list[tuple[str, dict]]], csv_path: Path, step_amp: float, target_deg: float) -> None:
+    print("\n\n=== AUTO-SWEEP SCORECARD (pendel-bereinigt via HP-RMS + Pre-Step Baseline) ===")
     if not stats_by_cfg:
         print("Keine aktiven Messdaten gesammelt.")
         print(f"CSV: {csv_path}")
         return
 
+    metrics_by_name: dict[str, dict] = {}
     rows_out = []
-    for name, samples in stats_by_cfg.items():
-        if not samples:
+    for name, entries in stats_by_cfg.items():
+        if not any(ph != "SWEEP_CALM" for ph, _ in entries):
             continue
-        rolls = [s["roll"] for s in samples]
-        pitches = [s["pitch"] for s in samples]
-        rm = sum(rolls) / len(rolls)
-        pm = sum(pitches) / len(pitches)
-        r_rms = math.sqrt(sum((v - rm) ** 2 for v in rolls) / len(rolls))
-        p_rms = math.sqrt(sum((v - pm) ** 2 for v in pitches) / len(pitches))
-        score = r_rms + p_rms
-        r_pk = max(abs(v) for v in rolls)
-        p_pk = max(abs(v) for v in pitches)
-        spreads = [max(s["m1"], s["m2"], s["m3"], s["m4"]) - min(s["m1"], s["m2"], s["m3"], s["m4"]) for s in samples]
-        sp_avg = sum(spreads) / len(spreads)
-        sp_max = max(spreads)
-        sat_lo = sum(1 for s in samples if min(s["m1"], s["m2"], s["m3"], s["m4"]) <= 1055)
-        sat_hi = sum(1 for s in samples if max(s["m1"], s["m2"], s["m3"], s["m4"]) >= 1715)
-        rows_out.append((score, name, len(samples), r_rms, p_rms, r_pk, p_pk, sp_avg, sp_max, sat_lo, sat_hi))
+        m = compute_cfg_metrics(entries, step_amp, target_deg)
+        metrics_by_name[name] = m
+        rows_out.append((m["score"], name, m))
 
     rows_out.sort(key=lambda x: x[0])
-    print(f"{'RANK':<4} {'CONFIG':<11} {'N':>4} {'R_RMS':>6} {'P_RMS':>6} {'R_PK':>6} {'P_PK':>6} {'SP_AVG':>7} {'SP_MAX':>7} {'SAT_LO':>6} {'SAT_HI':>6}")
-    for i, (_, name, n, rr, pr, rpk, ppk, sa, sm, sl, sh) in enumerate(rows_out, 1):
-        print(f"{i:<4} {name:<11} {n:>4} {rr:>5.2f}° {pr:>5.2f}° {rpk:>5.1f}° {ppk:>5.1f}° {sa:>6.0f}µ {sm:>6.0f}µ {sl:>6} {sh:>6}")
-    print(f"\nCSV gespeichert: {csv_path}")
+    print(f"{'RK':<3} {'CONFIG':<10} {'CALM':>4} | {'HP_R':>5} {'HP_P':>5} {'HOV_R':>5} {'HOV_P':>5} {'GY':>4} {'SP':>5} | {'R_PK':>6} {'R_OS':>6} | {'P_PK':>6} {'P_OS':>6} | {'SL/SH':>5} | {'SCORE':>5}")
+    for i, (sc, name, m) in enumerate(rows_out, 1):
+        print(
+            f"{i:<3} {name:<10} {m['calm_s']:>3.1f}s | "
+            f"{m['hp_r']:>4.2f}° {m['hp_p']:>4.2f}° {m['hov_r']:>4.2f}° {m['hov_p']:>4.2f}° "
+            f"{m['gy_hov']:>4.1f} {m['sp_hov']:>4.0f}u | "
+            f"{m['r_pk']:>+5.1f}° {m['r_os']:>+5.1f}° | {m['p_pk']:>+5.1f}° {m['p_os']:>+5.1f}° | "
+            f"{m['sat_lo']:>2}/{m['sat_hi']:<2} | {sc:>5.2f}"
+        )
+
+    if "R2_REF_A" in metrics_by_name and "R2_REF_B" in metrics_by_name:
+        a, b = metrics_by_name["R2_REF_A"], metrics_by_name["R2_REF_B"]
+        d_hp = (b["hp_r"] + b["hp_p"]) - (a["hp_r"] + a["hp_p"])
+        d_hov = (b["hov_r"] + b["hov_p"]) - (a["hov_r"] + a["hov_p"])
+        d_sp = b["sp_hov"] - a["sp_hov"]
+        print(
+            f"\nDRIFT CHECK (R2_REF_A -> R2_REF_B): "
+            f"dHP={d_hp:+.2f}°  dHOV={d_hov:+.2f}°  dSP={d_sp:+.0f}us  "
+            f"({'SAUBER' if abs(d_hp) < 0.25 else 'DRIFT ERKANNT'})"
+        )
+
+    print(f"CSV gespeichert: {csv_path}")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Standalone offline PID sweep for Drone V3")
+    ap.add_argument("--preset", choices=sorted(PRESETS.keys()), default="round2", help="Config preset (default: round2)")
     ap.add_argument("--target", default="192.168.4.1:14550", help="Drone IP:port (default 192.168.4.1:14550)")
     ap.add_argument("--throttle", type=float, default=0.30, help="Target sweep throttle 0.15..0.45 (default 0.30)")
     ap.add_argument("--step", type=float, default=0.28, help="Mini stick step 0.0..0.35 (default 0.28; 0=no pulses)")
-    ap.add_argument("--dwell", type=float, default=10.0, help="Seconds per PID config (default 10.0)")
+    ap.add_argument("--yaw-step", type=float, default=0.25, help="Gentle Yaw doublet 0.0..0.35 (default 0.25; 0=off)")
     ap.add_argument("--no-prompt", action="store_true", help="Skip Enter confirmation before arming")
     args = ap.parse_args()
 
+    configs = PRESETS[args.preset]
     host, _, port_s = args.target.partition(":")
     target = (host.strip(), int(port_s or 14550))
     thr_target = clamp(args.throttle, 0.15, 0.45)
     step_amp = clamp(args.step, 0.0, 0.35)
-    dwell_s = max(4.0, args.dwell)
+    yaw_amp = clamp(args.yaw_step, 0.0, 0.35)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -225,8 +379,9 @@ def main() -> int:
     log_dir.mkdir(exist_ok=True)
     csv_path = log_dir / datetime.now().strftime("sweep_%Y%m%d_%H%M%S.csv")
 
-    print(f"=== Drone V3 Offline PID Auto-Sweep ===")
-    print(f"Ziel: {target[0]}:{target[1]} | Throttle: {thr_target:.2f} | Step: {step_amp:.2f} | Dwell: {dwell_s:.1f}s x {len(SWEEP_CONFIGS)} Configs")
+    print(f"=== Drone V3 Offline PID Auto-Sweep ({args.preset}) ===")
+    print(f"Ziel: {target[0]}:{target[1]} | Thr: {thr_target:.2f} | Step: {step_amp:.2f} | YawStep: {yaw_amp:.2f} | Configs: {len(configs)}")
+    print("Anti-Pendel aktiv: Calm-Gate (max 4s) + Doublets (+/-) + Ref A/B Drift-Check + HP-RMS")
     print("NOT-AUS jederzeit: SPACE, q oder Ctrl+C")
     print(f"CSV: {csv_path}")
 
@@ -237,7 +392,7 @@ def main() -> int:
     tune_seq = 0
     latest_tlm: dict | None = None
     last_tlm_t = 0.0
-    stats_by_cfg: dict[str, list[dict]] = {}
+    stats_by_cfg: dict[str, list[tuple[str, dict]]] = {}
 
     def drain_telemetry() -> None:
         nonlocal latest_tlm, last_tlm_t
@@ -273,7 +428,7 @@ def main() -> int:
     writer = csv.writer(csv_file)
     writer.writerow([
         "t_s", "phase", "cfg_name", "ang_kp", "rp_kp", "rp_ki", "rp_kd", "d_lpf",
-        "cmd_x", "cmd_y", "cmd_z", "roll", "pitch", "yaw", "gx", "gy", "gz",
+        "cmd_x", "cmd_y", "cmd_z", "cmd_yaw", "roll", "pitch", "yaw", "gx", "gy", "gz",
         "m1", "m2", "m3", "m4", "state", "flags", "rx_pps",
     ])
 
@@ -281,12 +436,12 @@ def main() -> int:
     nxt = t_start
     row_n = 0
 
-    def step_tick(phase: str, cfg: PidCfg, x: float, y: float, z: float, ev: int = EV_NONE) -> str | None:
+    def step_tick(phase: str, cfg: PidCfg, x: float, y: float, z: float, yaw: float = 0.0, ev: int = EV_NONE) -> str | None:
         nonlocal seq, nxt, row_n
         ch = key_pressed(stdin_fd) if is_tty else None
         if ch and any(c in ch for c in (" ", "q", "Q", "\x03", "\x1b")):
             return "USER_KILL"
-        pkt = build_control_packet(seq, x, y, z, 0.0, ev)
+        pkt = build_control_packet(seq, x, y, z, yaw, ev)
         seq = (seq + 1) & 0xFFFF
         try:
             sock.sendto(pkt, target)
@@ -298,7 +453,7 @@ def main() -> int:
             writer.writerow([
                 f"{now - t_start:.4f}", phase, cfg.name,
                 cfg.ang_kp, cfg.rp_kp, cfg.rp_ki, cfg.rp_kd, cfg.d_lpf,
-                f"{x:.3f}", f"{y:.3f}", f"{z:.3f}",
+                f"{x:.3f}", f"{y:.3f}", f"{z:.3f}", f"{yaw:.3f}",
                 f"{latest_tlm['roll']:.2f}", f"{latest_tlm['pitch']:.2f}", f"{latest_tlm['yaw']:.2f}",
                 f"{latest_tlm['gx']:.2f}", f"{latest_tlm['gy']:.2f}", f"{latest_tlm['gz']:.2f}",
                 latest_tlm["m1"], latest_tlm["m2"], latest_tlm["m3"], latest_tlm["m4"],
@@ -308,7 +463,7 @@ def main() -> int:
             if row_n % 25 == 0:
                 csv_file.flush()
             if phase.startswith("SWEEP"):
-                stats_by_cfg.setdefault(cfg.name, []).append(dict(latest_tlm))
+                stats_by_cfg.setdefault(cfg.name, []).append((phase, dict(latest_tlm)))
         nxt += PERIOD_S
         rem = nxt - time.monotonic()
         if rem > 0:
@@ -332,7 +487,7 @@ def main() -> int:
         # 1. Establish link & wait for fresh telemetry (max 5 s)
         print("Warte auf Telemetrie von Drohne ...", flush=True)
         for _ in range(250):
-            r = step_tick("LINK", SWEEP_CONFIGS[0], 0.0, 0.0, 0.0, EV_NONE)
+            r = step_tick("LINK", configs[0], 0.0, 0.0, 0.0)
             if r:
                 abort_reason = r
                 break
@@ -341,13 +496,13 @@ def main() -> int:
         if not abort_reason and latest_tlm is None:
             abort_reason = "NO_TELEMETRY_FROM_DRONE"
 
-        # 2. Pre-send first config & ARM (5 packets)
+        # 2. Pre-send first config & ARM (6 packets)
         if not abort_reason:
-            send_tune(SWEEP_CONFIGS[0])
+            send_tune(configs[0])
             print(f"Telemetrie OK (R={latest_tlm['roll']:+.1f}° P={latest_tlm['pitch']:+.1f}° flags={latest_tlm['flags']}). Arme ...", flush=True)
             for i in range(20):
                 ev = EV_ARM if i < 6 else EV_NONE
-                r = step_tick("ARM", SWEEP_CONFIGS[0], 0.0, 0.0, 0.0, ev)
+                r = step_tick("ARM", configs[0], 0.0, 0.0, 0.0, 0.0, ev)
                 if r:
                     abort_reason = r
                     break
@@ -361,34 +516,75 @@ def main() -> int:
             print(f"ARMED! Rampe Gas 0 -> {thr_target:.2f} (2.0s) ...", flush=True)
             for i in range(100):
                 z = thr_target * ((i + 1) / 100.0)
-                r = step_tick("RAMP_UP", SWEEP_CONFIGS[0], 0.0, 0.0, z)
+                r = step_tick("RAMP_UP", configs[0], 0.0, 0.0, z)
                 abort_reason = r or safety_abort_reason(True)
                 if abort_reason:
                     break
 
-        # 4. Run 6 PID configs
+        # 4. Run preset configs
         if not abort_reason:
-            n_ticks = int(dwell_s * RATE_HZ)
-            t_hold_end = int(4.0 * RATE_HZ)
-            t_roll_end = t_hold_end + int(0.6 * RATE_HZ)
-            t_settle1_end = t_roll_end + int(2.2 * RATE_HZ)
-            t_pitch_end = t_settle1_end + int(0.6 * RATE_HZ)
-            for idx, cfg in enumerate(SWEEP_CONFIGS, 1):
+            # Build phase schedule per config
+            schedule: list[tuple[str, float, float, float]] = []
+            if args.preset == "round2":
+                schedule.extend([("SWEEP_HOVER", 0.0, 0.0, 0.0)] * int(3.0 * RATE_HZ))
+                if step_amp > 0.0:
+                    schedule.extend([("SWEEP_STEP_R+", step_amp, 0.0, 0.0)] * int(0.8 * RATE_HZ))
+                    schedule.extend([("SWEEP_STEP_R-", -step_amp, 0.0, 0.0)] * int(0.8 * RATE_HZ))
+                    schedule.extend([("SWEEP_SETTLE_R", 0.0, 0.0, 0.0)] * int(1.8 * RATE_HZ))
+                    schedule.extend([("SWEEP_STEP_P+", 0.0, step_amp, 0.0)] * int(0.8 * RATE_HZ))
+                    schedule.extend([("SWEEP_STEP_P-", 0.0, -step_amp, 0.0)] * int(0.8 * RATE_HZ))
+                    schedule.extend([("SWEEP_SETTLE_P", 0.0, 0.0, 0.0)] * int(1.8 * RATE_HZ))
+                if yaw_amp > 0.0:
+                    schedule.extend([("SWEEP_STEP_Y+", 0.0, 0.0, yaw_amp)] * int(0.6 * RATE_HZ))
+                    schedule.extend([("SWEEP_STEP_Y-", 0.0, 0.0, -yaw_amp)] * int(0.6 * RATE_HZ))
+                    schedule.extend([("SWEEP_SETTLE_Y", 0.0, 0.0, 0.0)] * int(0.8 * RATE_HZ))
+            else:
+                schedule.extend([("SWEEP_HOVER", 0.0, 0.0, 0.0)] * int(4.0 * RATE_HZ))
+                if step_amp > 0.0:
+                    schedule.extend([("SWEEP_STEP_R", step_amp, 0.0, 0.0)] * int(0.6 * RATE_HZ))
+                    schedule.extend([("SWEEP_SETTLE_R", 0.0, 0.0, 0.0)] * int(2.2 * RATE_HZ))
+                    schedule.extend([("SWEEP_STEP_P", 0.0, step_amp, 0.0)] * int(0.6 * RATE_HZ))
+                    schedule.extend([("SWEEP_SETTLE_P", 0.0, 0.0, 0.0)] * int(2.6 * RATE_HZ))
+
+            for idx, cfg in enumerate(configs, 1):
                 send_tune(cfg)
-                print(f"[{idx}/{len(SWEEP_CONFIGS)}] {cfg.name:<10} ang={cfg.ang_kp} kp={cfg.rp_kp} kd={cfg.rp_kd} lpf={cfg.d_lpf:.0f}Hz ...", flush=True)
-                for k in range(n_ticks):
-                    x, y, phase = 0.0, 0.0, "SWEEP_HOVER"
-                    if step_amp > 0.0:
-                        if t_hold_end <= k < t_roll_end:
-                            x, phase = step_amp, "SWEEP_STEP_R"
-                        elif t_settle1_end <= k < t_pitch_end:
-                            y, phase = step_amp, "SWEEP_STEP_P"
-                    r = step_tick(phase, cfg, x, y, thr_target)
+                print(
+                    f"[{idx}/{len(configs)}] {cfg.name:<10} ang={cfg.ang_kp} kp={cfg.rp_kp} ki={cfg.rp_ki} "
+                    f"kd={cfg.rp_kd} lpf={cfg.d_lpf:.0f}Hz ykp={cfg.yaw_kp}",
+                    flush=True,
+                )
+                # Active Calm-Gate (wait until rope stops swinging before measuring!)
+                calm_streak = 0
+                for c_k in range(CALM_MAX_TICKS):
+                    r = step_tick("SWEEP_CALM", cfg, 0.0, 0.0, thr_target, 0.0)
+                    abort_reason = r or safety_abort_reason(True)
+                    if abort_reason:
+                        break
+                    if latest_tlm and abs(latest_tlm["gx"]) < CALM_GYRO_DPS and abs(latest_tlm["gy"]) < CALM_GYRO_DPS:
+                        calm_streak += 1
+                    else:
+                        calm_streak = 0
+                    if c_k + 1 >= CALM_MIN_TICKS and calm_streak >= CALM_HOLD_TICKS:
+                        break
+                    if c_k % 25 == 0 and latest_tlm:
+                        print(f"\r   [CALM {c_k/RATE_HZ:3.1f}s] gx={latest_tlm['gx']:+5.1f} gy={latest_tlm['gy']:+5.1f}   ", end="", flush=True)
+                if abort_reason:
+                    print()
+                    break
+
+                # Measurement schedule
+                for k, (phase, x, y, yaw) in enumerate(schedule):
+                    r = step_tick(phase, cfg, x, y, thr_target, yaw)
                     abort_reason = r or safety_abort_reason(True)
                     if abort_reason:
                         break
                     if k % 50 == 0 and latest_tlm:
-                        print(f"\r   t={k/RATE_HZ:4.1f}s R={latest_tlm['roll']:+5.1f}° P={latest_tlm['pitch']:+5.1f}° M=({latest_tlm['m1']},{latest_tlm['m2']},{latest_tlm['m3']},{latest_tlm['m4']}) pps={latest_tlm['rx_pps']}  ", end="", flush=True)
+                        print(
+                            f"\r   [{phase:<14} {k/RATE_HZ:4.1f}s] R={latest_tlm['roll']:+5.1f}° P={latest_tlm['pitch']:+5.1f}° "
+                            f"M=({latest_tlm['m1']},{latest_tlm['m2']},{latest_tlm['m3']},{latest_tlm['m4']}) pps={latest_tlm['rx_pps']}  ",
+                            end="",
+                            flush=True,
+                        )
                 print()
                 if abort_reason:
                     break
@@ -398,7 +594,7 @@ def main() -> int:
             print("Sweep fertig -> Rampe Gas -> 0 (1.5s) ...", flush=True)
             for i in range(75):
                 z = thr_target * (1.0 - (i + 1) / 75.0)
-                if step_tick("RAMP_DN", SWEEP_CONFIGS[-1], 0.0, 0.0, max(0.0, z)):
+                if step_tick("RAMP_DN", configs[-1], 0.0, 0.0, max(0.0, z)):
                     break
     except KeyboardInterrupt:
         abort_reason = "CTRL_C"
@@ -411,7 +607,8 @@ def main() -> int:
 
     if abort_reason:
         print(f"\n[ABORT] Grund: {abort_reason} -> 10x ABORT gesendet (DISARMED).", flush=True)
-    print_summary(stats_by_cfg, csv_path)
+    target_deg = step_amp * 25.0
+    print_summary(stats_by_cfg, csv_path, step_amp, target_deg)
     return 0 if not abort_reason else 2
 
 
