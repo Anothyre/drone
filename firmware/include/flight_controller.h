@@ -125,17 +125,18 @@ private:
 struct ControlConfig {
     // Outer loop: stick angle limits and P-gains (output: target rate in deg/s per deg error).
     float max_angle_deg = 25.0f;
-    float kp_angle_roll = 4.5f;
-    float kp_angle_pitch = 4.5f;
+    float kp_angle_roll = 4.2f;
+    float kp_angle_pitch = 4.2f;
 
     // Rate ceilings (deg/s) for inner loop setpoints.
     float max_rate_dps = 180.0f;
     float max_yaw_rate_dps = 120.0f;
 
     // Inner loop: rate PIDs (input: deg/s, output: normalized mixer command).
-    PidConfig roll_rate{0.0010f, 0.0006f, 0.000045f, 20.0f, 0.12f, 0.30f};
-    PidConfig pitch_rate{0.0010f, 0.0006f, 0.000045f, 20.0f, 0.12f, 0.30f};
-    PidConfig yaw_rate{0.0030f, 0.0015f, 0.0f, 15.0f, 0.10f, 0.25f};
+    // Tuned on V3 F450 bench sweeps (2026-12-24 Round 2: HP RMS <0.10 deg, 2.3 dps gyro RMS).
+    PidConfig roll_rate{0.0014f, 0.0004f, 0.000050f, 12.0f, 0.12f, 0.30f};
+    PidConfig pitch_rate{0.0014f, 0.0004f, 0.000050f, 12.0f, 0.12f, 0.30f};
+    PidConfig yaw_rate{0.0035f, 0.0012f, 0.0f, 15.0f, 0.10f, 0.25f};
 
     // Throttle boundaries and safety caps (4S + 9450 props).
     float min_active_throttle = 0.04f;  // Below this: motors 0.0 and PIDs stay reset

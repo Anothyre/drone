@@ -706,28 +706,28 @@ export interface PidParams {
 }
 
 export const DEFAULT_PID: PidParams = {
-  kp_angle: 4.5,
-  rp_kp: 0.001,
-  rp_ki: 0.0006,
-  rp_kd: 0.000045,
-  rp_d_cutoff_hz: 20,
-  yaw_kp: 0.003,
-  yaw_ki: 0.0015,
+  kp_angle: 4.2,
+  rp_kp: 0.0014,
+  rp_ki: 0.0004,
+  rp_kd: 0.00005,
+  rp_d_cutoff_hz: 12,
+  yaw_kp: 0.0035,
+  yaw_ki: 0.0012,
   max_angle_deg: 25,
   max_throttle: 0.72,
   idle_spin: 0.05,
 };
 
 export const RIG_PID: PidParams = {
-  kp_angle: 4.5,
-  rp_kp: 0.0008,
+  kp_angle: 4.2,
+  rp_kp: 0.0014,
   rp_ki: 0.0,
-  rp_kd: 0.00003,
-  rp_d_cutoff_hz: 20,
-  yaw_kp: 0.003,
+  rp_kd: 0.00005,
+  rp_d_cutoff_hz: 12,
+  yaw_kp: 0.0035,
   yaw_ki: 0.0,
   max_angle_deg: 20,
-  max_throttle: 0.6,
+  max_throttle: 0.72,
   idle_spin: 0.05,
 };
 
