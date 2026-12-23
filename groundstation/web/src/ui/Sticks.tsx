@@ -24,7 +24,9 @@ function Scope({ side }: { side: 'L' | 'R' }) {
     const px = side === 'L' ? P.lx : P.rx;
     const py = side === 'L' ? P.ly : P.ry;
     const cx = (side === 'L' ? R.yaw : R.roll) * 44;
-    const cy = -(side === 'L' ? R.climb : R.pitch) * 44;
+    const cy = side === 'L' && P.rc && S.thrMode === 'DIRECT'
+      ? -(R.thr * 2 - 1) * 44
+      : -(side === 'L' ? R.climb : R.pitch) * 44;
     ring.current?.setAttribute('cx', (px * 44).toFixed(1));
     ring.current?.setAttribute('cy', (py * 44).toFixed(1));
     ring.current?.setAttribute('opacity', P.on ? '1' : '0');
@@ -34,7 +36,7 @@ function Scope({ side }: { side: 'L' | 'R' }) {
     tail.current?.setAttribute('y2', cy.toFixed(1));
   });
 
-  const [a, b] = side === 'L' ? ['YAW', S.thrMode === 'HOLD' ? 'CLIMB' : '—'] : ['ROLL', 'PITCH'];
+  const [a, b] = side === 'L' ? ['YAW', S.thrMode === 'HOLD' ? 'CLIMB' : S.pad.rc ? 'THR' : '—'] : ['ROLL', 'PITCH'];
   return (
     <div className="flex-1">
       <svg viewBox="-56 -56 112 112" className="mx-auto block w-full max-w-[150px]">

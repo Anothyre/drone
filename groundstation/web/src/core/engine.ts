@@ -12,7 +12,7 @@ const fin = (v: number) => (Number.isFinite(v) ? v : 0);
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
 
 // ───────────────────────── settings (persisted)
-const DEF = { cap: 0.7, dz: 0.1, expo: 0.4, kb: 0.6, grace: 2, descent: true, invR: false, invP: false, invY: false, sound: true };
+const DEF = { cap: 0.7, dz: 0.1, expo: 0.4, kb: 0.6, grace: 2, descent: true, invR: false, invP: false, invY: false, sound: true, rcOrder: 'AETR' as 'AETR' | 'TAER', rcArm: false };
 export type Cfg = typeof DEF;
 const KEY = 'topgnd.gs.v1';
 export const cfg: Cfg = { ...DEF };
@@ -38,7 +38,7 @@ export const S = {
   arm: 'SAFE' as Arm,
   thrMode: 'DIRECT' as ThrMode,
   fltMode: 'STAB' as 'STAB' | 'ALT',
-  pad: { on: false, lost: false, lostAt: 0, id: '', gain: 0, lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, bits: 0, prev: 0 },
+  pad: { on: false, lost: false, lostAt: 0, id: '', gain: 0, lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, bits: 0, prev: 0, rc: false, axes: [] as number[] },
   raw: { roll: 0, pitch: 0, yaw: 0, climb: 0, thr: 0, fine: 0 }, // shaped pilot input, before the interlock
   out: { x: 0, y: 0, z: 0, yaw: 0 }, // exactly what goes on the wire
   hold: 0,
@@ -184,7 +184,10 @@ export const armHold = (on: boolean) => {
   S.uiArm = on;
 };
 
-// ───────────────────────── gamepad (hot-plug safe)
+// ───────────────────────── gamepad (hot-plug safe, Xbox standard + EdgeTX/RadioMaster RC USB joystick)
+const RC_ID_RE = /edgetx|opentx|radiomaster|frsky|tbs|jumper|betafpv|tx12|tx16|boxer|pocket|zorro/i;
+let rcCh5SeenLow = false;
+
 function padLost(now: number) {
   const P = S.pad;
   P.on = false;
@@ -193,6 +196,9 @@ function padLost(now: number) {
   P.lx = P.ly = P.rx = P.ry = P.lt = P.rt = 0; // contributions vanish; outputs slew to centre
   P.bits = P.prev = 0;
   P.gain = 0;
+  P.rc = false;
+  P.axes = [];
+  rcCh5SeenLow = false;
   if (S.arm === 'ARMED') {
     if (S.thrMode === 'DIRECT' && kb.thr < 0.001) {
       S.hold = S.out.z; // freeze throttle exactly where it was → keyboard W/S continues from here
@@ -209,12 +215,15 @@ function padLost(now: number) {
 
 function readPad(now: number) {
   let gp: Gamepad | null = null;
+  let isRc = false;
   try {
-    for (const g of navigator.getGamepads?.() ?? []) {
-      if (g && g.connected && g.mapping === 'standard' && g.axes.length >= 4 && g.buttons.length >= 16) {
-        gp = g;
-        break;
-      }
+    const pads = Array.from(navigator.getGamepads?.() ?? []).filter((g): g is Gamepad => !!g && g.connected && g.axes.length >= 4);
+    const rc = pads.find((g) => g.mapping !== 'standard' || RC_ID_RE.test(g.id));
+    if (rc) {
+      gp = rc;
+      isRc = true;
+    } else {
+      gp = pads.find((g) => g.mapping === 'standard' && g.buttons.length >= 16) ?? null;
     }
   } catch {
     /* gamepad API blocked */
@@ -224,27 +233,60 @@ function readPad(now: number) {
     if (P.on) padLost(now);
     return;
   }
-  let b = 0;
-  for (let i = 0; i < 16; i++) if (gp.buttons[i].pressed) b |= 1 << i;
-  if (!P.on) {
+  const fresh = !P.on;
+  if (fresh) {
     P.on = true;
-    P.id = gp.id.replace(/\s*\(.*\)\s*/g, '').trim() || 'GAMEPAD';
+    P.rc = isRc;
+    P.id = gp.id.replace(/\s*\(.*\)\s*/g, '').trim() || (isRc ? 'RC RADIO' : 'GAMEPAD');
     P.gain = 0; // authority fades back in over 400 ms — no spike on reconnect
-    P.prev = b & ~2; // swallow phantom button edges, but never a held KILL
+    rcCh5SeenLow = false;
+    if (isRc && S.arm !== 'ARMED' && S.thrMode !== 'DIRECT') {
+      S.thrMode = 'DIRECT'; // real RC throttle stick should default to DIRECT
+    }
+  }
+  P.rc = isRc;
+  if (isRc) {
+    const ax = Array.from(gp.axes.slice(0, 8), fin);
+    P.axes = ax;
+    const roll = cfg.rcOrder === 'TAER' ? (ax[1] ?? 0) : (ax[0] ?? 0);
+    const pitch = cfg.rcOrder === 'TAER' ? (ax[2] ?? 0) : (ax[1] ?? 0);
+    const thrRaw = cfg.rcOrder === 'TAER' ? (ax[0] ?? -1) : (ax[2] ?? -1);
+    const yaw = ax[3] ?? 0;
+    P.rx = roll;
+    P.ry = -pitch; // EdgeTX pitch forward is +1; engine.ts negates P.ry
+    P.lx = yaw;
+    P.ly = -thrRaw; // visual left-stick scope only
+    P.rt = clamp(((thrRaw + 1) * 0.5 - 0.02) / 0.98, 0, 1); // 2% bottom deadzone -> stick down = exact 0
+    P.lt = 0;
+    P.bits = 0; // never map raw RC buttons to Xbox KILL/TAKEOFF
+    if (fresh) P.prev = 0;
+  } else {
+    let b = 0;
+    for (let i = 0; i < 16; i++) if (gp.buttons[i].pressed) b |= 1 << i;
+    if (fresh) P.prev = b & ~2; // swallow phantom button edges, but never a held KILL
+    P.axes = Array.from(gp.axes.slice(0, 4), fin);
+    P.lx = fin(gp.axes[0]);
+    P.ly = fin(gp.axes[1]);
+    P.rx = fin(gp.axes[2]);
+    P.ry = fin(gp.axes[3]);
+    P.lt = fin(gp.buttons[6].value);
+    P.rt = fin(gp.buttons[7].value);
+    P.bits = b;
+  }
+  if (fresh) {
     if (P.lost) {
       P.lost = false;
       if (S.fs !== 'OK') S.fs = 'OK';
-      note('PAD BACK');
+      note(isRc ? 'RC BACK' : 'PAD BACK');
       beep(990, 60, 2);
     } else bump();
   }
-  P.lx = fin(gp.axes[0]);
-  P.ly = fin(gp.axes[1]);
-  P.rx = fin(gp.axes[2]);
-  P.ry = fin(gp.axes[3]);
-  P.lt = fin(gp.buttons[6].value);
-  P.rt = fin(gp.buttons[7].value);
-  P.bits = b;
+}
+
+function dz1(v: number): number {
+  const a = Math.abs(v);
+  if (a <= cfg.dz) return 0;
+  return Math.sign(v) * Math.min(1, (a - cfg.dz) / (1 - cfg.dz));
 }
 
 function stick(x: number, y: number): [number, number] {
@@ -322,8 +364,8 @@ function tick(now: number) {
   readPad(now);
   const P = S.pad, R = S.raw, o = S.out;
 
-  // 1 · KILL first, level-triggered
-  if (P.on && P.bits & 2 && !(P.prev & 2 && S.arm === 'KILLED')) kill('B');
+  // 1 · KILL first, level-triggered (standard gamepad only; raw RC buttons never trigger KILL)
+  if (P.on && !P.rc && P.bits & 2 && !(P.prev & 2 && S.arm === 'KILLED')) kill('B');
 
   // 2 · bridge supervision: its kill latch always wins; a restarted bridge never inherits ARMED
   const st = link.up ? link.st : null;
@@ -343,9 +385,9 @@ function tick(now: number) {
   // 3 · shaping
   P.gain = P.on ? Math.min(1, P.gain + dt / 0.4) : 0;
   const [rx, ry] = stick(P.rx, P.ry);
-  const [lx, ly] = stick(P.lx, P.ly);
+  const [lx, ly] = P.rc ? [dz1(P.lx), 0] : stick(P.lx, P.ly);
   const shift = keys.has('ShiftLeft') || keys.has('ShiftRight');
-  const fine = (R.fine = Math.max(trig(P.lt) * P.gain, shift ? 1 : 0)); // LT / Shift = precision
+  const fine = (R.fine = Math.max(P.rc ? 0 : trig(P.lt) * P.gain, shift ? 1 : 0)); // LT / Shift = precision
   const rate = 1 - 0.6 * fine;
   kb.roll = ramp(kb.roll, axis('ArrowRight', 'ArrowLeft') * cfg.kb, dt);
   kb.pitch = ramp(kb.pitch, axis('ArrowUp', 'ArrowDown') * cfg.kb, dt);
@@ -354,9 +396,13 @@ function tick(now: number) {
   R.roll = clamp(expo(rx) * P.gain + kb.roll, -1, 1) * rate;
   R.pitch = clamp(expo(-ry) * P.gain + kb.pitch, -1, 1) * rate;
   R.yaw = clamp(expo(lx) * P.gain + kb.yaw, -1, 1) * rate;
-  R.climb = clamp(expo(-ly) * P.gain + axis('KeyW', 'KeyS'), -1, 1);
-  const rt = trig(P.rt);
-  R.thr = Math.max((0.7 * rt + 0.3 * rt * rt) * P.gain, kb.thr);
+  R.climb = P.rc ? clamp(axis('KeyW', 'KeyS'), -1, 1) : clamp(expo(-ly) * P.gain + axis('KeyW', 'KeyS'), -1, 1);
+  if (P.rc) {
+    R.thr = Math.max(P.rt * P.gain, kb.thr); // linear RC throttle stick
+  } else {
+    const rt = trig(P.rt);
+    R.thr = Math.max((0.7 * rt + 0.3 * rt * rt) * P.gain, kb.thr);
+  }
   const kbA = FLIGHT.some((k) => keys.has(k));
   if (kbA !== S.kbActive) {
     S.kbActive = kbA;
@@ -428,8 +474,24 @@ function tick(now: number) {
     if (!chord) armLatch = false;
   }
 
-  // 7 · discrete pad commands (edge-triggered)
-  if (P.on) {
+  // 6b · optional RC radio CH5 (AUX1) arm switch (opt-in, requires low->high edge + thr 0 + centred)
+  if (P.on && P.rc && cfg.rcArm && P.axes.length >= 5) {
+    const ch5 = P.axes[4];
+    if (ch5 < -0.2) rcCh5SeenLow = true;
+    if (S.arm === 'ARMED' && ch5 < 0.0) {
+      armAction(now);
+    } else if (S.arm === 'SAFE' && rcCh5SeenLow && ch5 > 0.5) {
+      if (thr0 && ctr && linkOk) {
+        armAction(now);
+      } else {
+        S.armDeny = now;
+        rcCh5SeenLow = false; // must flip switch back down before retrying
+      }
+    }
+  }
+
+  // 7 · discrete pad commands (edge-triggered, standard gamepad only)
+  if (P.on && !P.rc) {
     const e = P.bits & ~P.prev;
     P.prev = P.bits;
     if (e & 1) cmd('TAKEOFF');

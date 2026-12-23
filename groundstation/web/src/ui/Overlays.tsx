@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { S, bump, cfg, DEFAULT_PID, RIG_PID, loadPid, savePid, sendPid, setCfg, setTarget, type Cfg, type PidParams } from '../core/engine';
 import { link } from '../core/link';
-import { useFrame, useSnap } from './hooks';
+import { useFrame, useSnap, useTicker } from './hooks';
 
 /** Connection alerts — full-viewport pulsing frame + banner. Impossible to miss, never blocks KILL. */
 export function Alerts() {
@@ -131,6 +131,7 @@ function Flag({ label, k }: { label: string; k: 'descent' | 'invR' | 'invP' | 'i
 
 export function Settings({ open }: { open: boolean }) {
   useSnap();
+  useTicker(100);
   const [addr, setAddr] = useState('');
   const [pid, setPid] = useState<PidParams>(() => loadPid());
   if (!open) return null;
@@ -182,6 +183,40 @@ export function Settings({ open }: { open: boolean }) {
         <Flag label="INV PITCH" k="invP" />
         <Flag label="INV YAW" k="invY" />
       </div>
+      {S.pad.rc && (
+        <div className="space-y-2 border-t border-line pt-3">
+          <div className="flex items-center justify-between">
+            <span className="lbl !text-fg">RC RADIO</span>
+            <span className="num truncate text-[10px] text-mute">{S.pad.id.slice(0, 24)}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="seg">
+              <button className="!px-2.5 !py-1 !text-[10px]" data-on={cfg.rcOrder === 'AETR'} onClick={() => setCfg({ rcOrder: 'AETR' })}>
+                AETR
+              </button>
+              <button className="!px-2.5 !py-1 !text-[10px]" data-on={cfg.rcOrder === 'TAER'} onClick={() => setCfg({ rcOrder: 'TAER' })}>
+                TAER
+              </button>
+            </div>
+            <button
+              className={`ml-auto cursor-pointer border px-2 py-1 text-[10px] tracking-[0.12em] ${
+                cfg.rcArm ? 'border-warn bg-warn text-bg' : 'border-line text-mute hover:text-fg'
+              }`}
+              onClick={() => setCfg({ rcArm: !cfg.rcArm })}
+            >
+              CH5 ARM: {cfg.rcArm ? 'ON' : 'OFF'}
+            </button>
+          </div>
+          <div className="grid grid-cols-3 gap-1 text-[10px]">
+            {['CH1', 'CH2', 'CH3', 'CH4', 'CH5', 'CH6'].map((lbl, idx) => (
+              <div key={lbl} className="flex justify-between border border-line bg-bg px-1.5 py-0.5">
+                <span className="text-mute">{lbl}</span>
+                <span className="num">{(S.pad.axes[idx] ?? 0).toFixed(2)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="space-y-2 border-t border-line pt-3">
         <div className="flex items-center justify-between">
           <span className="lbl !text-fg">FC PID PARAMETERS (LIVE UDP)</span>
