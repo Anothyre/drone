@@ -10,10 +10,19 @@ The 50 Hz uplink lives HERE, in its own thread - not in the browser:
     UI stale  -> centres roll/pitch/yaw, holds throttle, then ramps it down, then latches KILL
     always    -> z = 0 unless armed, z <= cap, finite values only, ABORT preempts + latches
 """
-import argparse, asyncio, base64, csv, hashlib, json, math, socket, struct, threading, time, webbrowser
+import argparse, asyncio, base64, csv, hashlib, json, math, os, re, select, socket, struct, threading, time, webbrowser
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+RC_NAME_RE = re.compile(r"edgetx|opentx|radiomaster|pocket|boxer|tx12|tx16|zorro|frsky|jumper|tbs|betafpv", re.I)
+JSIOCGAXES = 0x80016A11
+JSIOCGBUTTONS = 0x80016A12
+JSIOCGNAME_128 = 0x80806A13
 
 MAGIC = 0x44524F4E
 RATE_HZ = 50
@@ -163,6 +172,90 @@ class FlightLog:
                 self.f.flush()
 
 
+# ───────────────────────────── native Linux RC USB joystick reader (bypasses browser evdev remapping)
+class RcHidReader:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.name = None
+        self.axes = []
+        self.stop = threading.Event()
+
+    def snapshot(self):
+        with self.lock:
+            if self.name is None or len(self.axes) < 4:
+                return None
+            return {"name": self.name, "ch": list(self.axes[:8])}
+
+    def _probe(self):
+        if fcntl is None:
+            return None
+        for idx in range(8):
+            path = f"/dev/input/js{idx}"
+            if not os.path.exists(path):
+                continue
+            fd = None
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                n_axes = struct.unpack("B", fcntl.ioctl(fd, JSIOCGAXES, b"\x00"))[0]
+                _n_btns = struct.unpack("B", fcntl.ioctl(fd, JSIOCGBUTTONS, b"\x00"))[0]
+                buf = bytearray(128)
+                fcntl.ioctl(fd, JSIOCGNAME_128, buf)
+                name = bytes(buf).split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+                if n_axes >= 4 and RC_NAME_RE.search(name):
+                    return fd, path, name, n_axes
+                os.close(fd)
+            except OSError:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+        return None
+
+    def run(self):
+        if fcntl is None:
+            return
+        while not self.stop.is_set():
+            found = self._probe()
+            if not found:
+                time.sleep(0.5)
+                continue
+            fd, path, name, n_axes = found
+            axes = [0.0] * max(8, n_axes)
+            with self.lock:
+                self.name = name
+                self.axes = list(axes[:8])
+            print(f"\n[gs] RC HID connected: {name} ({n_axes} axes, {path})", flush=True)
+            try:
+                while not self.stop.is_set():
+                    r, _, _ = select.select([fd], [], [], 0.1)
+                    if not r:
+                        continue
+                    data = os.read(fd, 8 * 64)
+                    if not data:
+                        break
+                    changed = False
+                    for i in range(0, len(data) - (len(data) % 8), 8):
+                        _ts, val, typ, num = struct.unpack("IhBB", data[i:i + 8])
+                        if (typ & ~0x80) == 2 and num < len(axes):
+                            axes[num] = round(clamp(val / 32767.0, -1.0, 1.0), 4)
+                            changed = True
+                    if changed:
+                        with self.lock:
+                            self.axes = list(axes[:8])
+            except OSError:
+                pass
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                with self.lock:
+                    self.name = None
+                    self.axes = []
+                print(f"\n[gs] RC HID disconnected: {name}", flush=True)
+
+
 # ───────────────────────────── 50 Hz uplink core
 class Core:
     def __init__(self, host, port, cap, land_on_loss):
@@ -185,6 +278,7 @@ class Core:
         self.tlm_n, self.tlm_t, self.tlm_hex, self.tlm = 0, 0.0, "", None
         self.pid_seq = 0
         self.pid_last = None
+        self.rc_hid = RcHidReader()
         self.stop = threading.Event()
         self.sid = int(time.time() * 1000) & 0xFFFFFF           # lets the UI detect a bridge restart
 
@@ -266,6 +360,7 @@ class Core:
                     "armed": self.armed, "killed": self.killed, "mode": self.last_mode,
                     "hex": self.last_pkt.hex(), "log": self.log.name, "rows": self.log.n,
                     "pid_seq": self.pid_seq,
+                    "rc": self.rc_hid.snapshot(),
                     "tlm": {"n": self.tlm_n, "hex": self.tlm_hex, "data": self.tlm,
                             "age": round(time.perf_counter() - self.tlm_t, 2) if self.tlm_n else None}}
 
@@ -395,6 +490,7 @@ async def amain(args):
     core = Core(host, int(port or 14550), clamp(args.cap, 0.1, 1.0), args.land_on_loss)
     core.log.set(args.log)
     threading.Thread(target=core.run, name="uplink-50hz", daemon=True).start()
+    threading.Thread(target=core.rc_hid.run, name="rc-hid", daemon=True).start()
     web, client = find_web(), {"w": None}
 
     def origin_ok(origin):
@@ -461,14 +557,14 @@ async def amain(args):
     async def status():
         n = 0
         while True:
-            await asyncio.sleep(0.04)
+            await asyncio.sleep(0.02)
             w, n = client["w"], n + 1
             if w and w.transport.get_write_buffer_size() < 65536:
                 try:
                     w.write(ws_frame(json.dumps(core.snapshot()).encode()))
                 except Exception:
                     pass
-            if n % 10 == 0:
+            if n % 20 == 0:
                 state = "KILLED" if core.killed else "ARMED" if core.armed else "SAFE"
                 print(f"\r[gs] TX {core.hz:5.1f} Hz  seq {core.seq:5d}  -> {core.target[0]}:{core.target[1]}  "
                       f"UI {'on ' if w else 'off'}  {core.fs:7s}  {state:6s}  z {core.out[2]:.2f}  err {core.err}   ", end="", flush=True)
@@ -483,6 +579,7 @@ async def amain(args):
         await asyncio.gather(server.serve_forever(), status())
     finally:
         core.stop.set()
+        core.rc_hid.stop.set()
         core.log.set(False)
 
 

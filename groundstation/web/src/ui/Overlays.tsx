@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { S, bump, cfg, DEFAULT_PID, RIG_PID, loadPid, savePid, sendPid, setCfg, setTarget, type Cfg, type PidParams } from '../core/engine';
+import { S, bump, cfg, DEFAULT_PID, RC_PRESETS, RIG_PID, loadPid, savePid, sendPid, setCfg, setRcBind, setRcMap, setTarget, startRcBind, type Cfg, type PidParams, type RcRole } from '../core/engine';
 import { link } from '../core/link';
 import { useFrame, useSnap, useTicker } from './hooks';
 
@@ -185,33 +185,88 @@ export function Settings({ open }: { open: boolean }) {
       </div>
       {S.pad.rc && (
         <div className="space-y-2 border-t border-line pt-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="lbl !text-fg">RC RADIO</span>
-            <span className="num truncate text-[10px] text-mute">{S.pad.id.slice(0, 24)}</span>
+            <span className={`px-1.5 py-0.5 text-[9px] font-semibold tracking-[0.12em] ${S.pad.src === 'OS_RC' ? 'bg-ok text-bg' : 'border border-warn text-warn'}`}>
+              {S.pad.src === 'OS_RC' ? 'OS HID · DIRECT' : 'WEB GAMEPAD'}
+            </span>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="seg">
-              <button className="!px-2.5 !py-1 !text-[10px]" data-on={cfg.rcOrder === 'AETR'} onClick={() => setCfg({ rcOrder: 'AETR' })}>
-                AETR
-              </button>
-              <button className="!px-2.5 !py-1 !text-[10px]" data-on={cfg.rcOrder === 'TAER'} onClick={() => setCfg({ rcOrder: 'TAER' })}>
-                TAER
-              </button>
-            </div>
+          <div className="flex items-center gap-1.5">
             <button
-              className={`ml-auto cursor-pointer border px-2 py-1 text-[10px] tracking-[0.12em] ${
+              className="cursor-pointer border border-line px-2 py-1 text-[10px] tracking-[0.1em] text-mute hover:border-fg hover:text-fg"
+              onClick={() => setRcMap(RC_PRESETS.AETR)}
+            >
+              POCKET AETR
+            </button>
+            <button
+              className="cursor-pointer border border-line px-2 py-1 text-[10px] tracking-[0.1em] text-mute hover:border-fg hover:text-fg"
+              onClick={() => setRcMap(RC_PRESETS.TAER)}
+            >
+              TAER
+            </button>
+            <button
+              className={`ml-auto cursor-pointer border px-2 py-1 text-[10px] tracking-[0.1em] ${
                 cfg.rcArm ? 'border-warn bg-warn text-bg' : 'border-line text-mute hover:text-fg'
               }`}
               onClick={() => setCfg({ rcArm: !cfg.rcArm })}
             >
-              CH5 ARM: {cfg.rcArm ? 'ON' : 'OFF'}
+              ARM SW: {cfg.rcArm ? 'ON' : 'OFF'}
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-1 text-[10px]">
-            {['CH1', 'CH2', 'CH3', 'CH4', 'CH5', 'CH6'].map((lbl, idx) => (
-              <div key={lbl} className="flex justify-between border border-line bg-bg px-1.5 py-0.5">
-                <span className="text-mute">{lbl}</span>
-                <span className="num">{(S.pad.axes[idx] ?? 0).toFixed(2)}</span>
+          <div className="space-y-1">
+            {([
+              ['roll', 'ROLL'],
+              ['pitch', 'PITCH'],
+              ['thr', 'THROTTLE'],
+              ['yaw', 'YAW'],
+              ['arm', 'ARM SW'],
+            ] as [RcRole, string][]).map(([role, label]) => {
+              const bind = cfg.rcMap[role];
+              const rawVal = (S.pad.axes[bind.ch] ?? 0) * (bind.inv ? -1 : 1);
+              const pct = Math.max(0, Math.min(100, (rawVal + 1) * 50));
+              const binding = S.pad.bindTarget === role;
+              return (
+                <div key={role} className="grid grid-cols-[62px_54px_1fr_34px_54px] items-center gap-1 text-[10px]">
+                  <span className="lbl !text-[9px]">{label}</span>
+                  <select
+                    value={bind.ch}
+                    onChange={(e) => setRcBind(role, { ch: Number(e.target.value) })}
+                    className="num border border-line bg-bg px-1 py-0.5 text-[10px] outline-none focus:border-fg"
+                  >
+                    {[0, 1, 2, 3, 4, 5, 6, 7].map((ch) => (
+                      <option key={ch} value={ch}>{`CH${ch + 1}`}</option>
+                    ))}
+                  </select>
+                  <button
+                    disabled={S.arm === 'ARMED'}
+                    onClick={() => startRcBind(binding ? null : role)}
+                    className={`cursor-pointer border px-1.5 py-0.5 text-[9px] tracking-[0.08em] ${
+                      binding ? 'blink border-warn bg-warn text-bg' : 'border-line text-mute hover:border-fg hover:text-fg'
+                    }`}
+                  >
+                    {binding ? 'MOVE...' : 'BIND'}
+                  </button>
+                  <button
+                    onClick={() => setRcBind(role, { inv: !bind.inv })}
+                    className={`cursor-pointer border px-1 py-0.5 text-[9px] ${
+                      bind.inv ? 'border-fg bg-fg text-bg' : 'border-line text-mute hover:text-fg'
+                    }`}
+                  >
+                    INV
+                  </button>
+                  <div className="relative h-4 border border-line bg-bg">
+                    <div className="absolute inset-y-0 left-0 bg-ok/40" style={{ width: `${pct.toFixed(0)}%` }} />
+                    <span className="num relative block text-center text-[9px] leading-4">{rawVal.toFixed(2)}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="grid grid-cols-4 gap-1 pt-1 text-[9px]">
+            {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+              <div key={i} className="flex justify-between border border-line bg-bg px-1 py-0.5">
+                <span className="text-mute">{`C${i + 1}`}</span>
+                <span className="num">{(S.pad.axes[i] ?? 0).toFixed(2)}</span>
               </div>
             ))}
           </div>

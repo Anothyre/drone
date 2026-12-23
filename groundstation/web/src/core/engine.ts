@@ -11,15 +11,73 @@ const toward = (v: number, t: number, d: number) => (v < t ? Math.min(t, v + d) 
 const fin = (v: number) => (Number.isFinite(v) ? v : 0);
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
 
-// ───────────────────────── settings (persisted)
-const DEF = { cap: 0.7, dz: 0.1, expo: 0.4, kb: 0.6, grace: 2, descent: true, invR: false, invP: false, invY: false, sound: true, rcOrder: 'AETR' as 'AETR' | 'TAER', rcArm: false };
+// ───────────────────────── RC channel map & settings (persisted)
+export interface RcAxisBind { ch: number; inv: boolean }
+export interface RcMap {
+  roll: RcAxisBind;
+  pitch: RcAxisBind;
+  thr: RcAxisBind;
+  yaw: RcAxisBind;
+  arm: RcAxisBind;
+}
+export type RcRole = keyof RcMap;
+
+export const RC_PRESETS: Record<'AETR' | 'TAER', RcMap> = {
+  AETR: {
+    roll: { ch: 0, inv: false },
+    pitch: { ch: 1, inv: false },
+    thr: { ch: 2, inv: false },
+    yaw: { ch: 3, inv: false },
+    arm: { ch: 4, inv: false },
+  },
+  TAER: {
+    thr: { ch: 0, inv: false },
+    roll: { ch: 1, inv: false },
+    pitch: { ch: 2, inv: false },
+    yaw: { ch: 3, inv: false },
+    arm: { ch: 4, inv: false },
+  },
+};
+
+const cloneRcMap = (m: RcMap): RcMap => ({
+  roll: { ...m.roll },
+  pitch: { ...m.pitch },
+  thr: { ...m.thr },
+  yaw: { ...m.yaw },
+  arm: { ...m.arm },
+});
+
+const DEF = {
+  cap: 0.7, dz: 0.1, expo: 0.4, kb: 0.6, grace: 2,
+  descent: true, invR: false, invP: false, invY: false, sound: true,
+  rcArm: false,
+  rcMap: cloneRcMap(RC_PRESETS.AETR),
+};
 export type Cfg = typeof DEF;
 const KEY = 'topgnd.gs.v1';
-export const cfg: Cfg = { ...DEF };
+export const cfg: Cfg = { ...DEF, rcMap: cloneRcMap(RC_PRESETS.AETR) };
 try {
-  Object.assign(cfg, JSON.parse(localStorage.getItem(KEY) || '{}'));
+  const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+  Object.assign(cfg, saved);
+  if (saved?.rcMap && typeof saved.rcMap === 'object') {
+    cfg.rcMap = {
+      roll: { ...RC_PRESETS.AETR.roll, ...saved.rcMap.roll },
+      pitch: { ...RC_PRESETS.AETR.pitch, ...saved.rcMap.pitch },
+      thr: { ...RC_PRESETS.AETR.thr, ...saved.rcMap.thr },
+      yaw: { ...RC_PRESETS.AETR.yaw, ...saved.rcMap.yaw },
+      arm: { ...RC_PRESETS.AETR.arm, ...saved.rcMap.arm },
+    };
+  } else {
+    cfg.rcMap = cloneRcMap(RC_PRESETS.AETR);
+  }
 } catch {
   /* defaults */
+}
+export function setRcMap(next: RcMap) {
+  setCfg({ rcMap: cloneRcMap(next) });
+}
+export function setRcBind(role: RcRole, patch: Partial<RcAxisBind>) {
+  setCfg({ rcMap: { ...cloneRcMap(cfg.rcMap), [role]: { ...cfg.rcMap[role], ...patch } } });
 }
 export function setCfg(p: Partial<Cfg>) {
   Object.assign(cfg, p);
@@ -38,7 +96,14 @@ export const S = {
   arm: 'SAFE' as Arm,
   thrMode: 'DIRECT' as ThrMode,
   fltMode: 'STAB' as 'STAB' | 'ALT',
-  pad: { on: false, lost: false, lostAt: 0, id: '', gain: 0, lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, bits: 0, prev: 0, rc: false, axes: [] as number[] },
+  pad: {
+    on: false, lost: false, lostAt: 0, id: '', gain: 0,
+    lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, bits: 0, prev: 0,
+    rc: false,
+    src: 'NONE' as 'NONE' | 'OS_RC' | 'WEB_RC' | 'XBOX',
+    axes: [] as number[],
+    bindTarget: null as RcRole | null,
+  },
   raw: { roll: 0, pitch: 0, yaw: 0, climb: 0, thr: 0, fine: 0 }, // shaped pilot input, before the interlock
   out: { x: 0, y: 0, z: 0, yaw: 0 }, // exactly what goes on the wire
   hold: 0,
@@ -184,9 +249,19 @@ export const armHold = (on: boolean) => {
   S.uiArm = on;
 };
 
-// ───────────────────────── gamepad (hot-plug safe, Xbox standard + EdgeTX/RadioMaster RC USB joystick)
+// ───────────────────────── gamepad (hot-plug safe, OS HID RC > browser RC > standard Xbox)
 const RC_ID_RE = /edgetx|opentx|radiomaster|frsky|tbs|jumper|betafpv|tx12|tx16|boxer|pocket|zorro/i;
 let rcCh5SeenLow = false;
+let bindBase: number[] = [];
+
+export function startRcBind(role: RcRole | null) {
+  if (role !== null && S.arm === 'ARMED') return;
+  S.pad.bindTarget = role;
+  bindBase = role !== null ? [...S.pad.axes] : [];
+  bump();
+}
+
+const cleanName = (s: string, fallback: string) => s.replace(/\s*\(.*\)\s*/g, '').trim() || fallback;
 
 function padLost(now: number) {
   const P = S.pad;
@@ -197,7 +272,9 @@ function padLost(now: number) {
   P.bits = P.prev = 0;
   P.gain = 0;
   P.rc = false;
+  P.src = 'NONE';
   P.axes = [];
+  P.bindTarget = null;
   rcCh5SeenLow = false;
   if (S.arm === 'ARMED') {
     if (S.thrMode === 'DIRECT' && kb.thr < 0.001) {
@@ -214,63 +291,111 @@ function padLost(now: number) {
 }
 
 function readPad(now: number) {
-  let gp: Gamepad | null = null;
-  let isRc = false;
-  try {
-    const pads = Array.from(navigator.getGamepads?.() ?? []).filter((g): g is Gamepad => !!g && g.connected && g.axes.length >= 4);
-    const rc = pads.find((g) => g.mapping !== 'standard' || RC_ID_RE.test(g.id));
-    if (rc) {
-      gp = rc;
-      isRc = true;
-    } else {
-      gp = pads.find((g) => g.mapping === 'standard' && g.buttons.length >= 16) ?? null;
-    }
-  } catch {
-    /* gamepad API blocked */
-  }
   const P = S.pad;
-  if (!gp) {
+  let nextSrc: 'NONE' | 'OS_RC' | 'WEB_RC' | 'XBOX' = 'NONE';
+  let nextId = '';
+  let rcAxes: number[] | null = null;
+  let xboxGp: Gamepad | null = null;
+
+  // Priority 1: Native Linux OS HID RC reader from bridge.py (unmangled raw EdgeTX channels)
+  const osRc = link.up ? link.st?.rc : null;
+  if (osRc && Array.isArray(osRc.ch) && osRc.ch.length >= 4) {
+    nextSrc = 'OS_RC';
+    nextId = `RC · ${cleanName(osRc.name, 'RADIO')}`;
+    rcAxes = osRc.ch.slice(0, 8).map(fin);
+  } else {
+    // Priority 2 & 3: Browser Gamepad API (Windows / preview fallback / Xbox)
+    try {
+      const pads = Array.from(navigator.getGamepads?.() ?? []).filter((g): g is Gamepad => !!g && g.connected && g.axes.length >= 4);
+      const rc = pads.find((g) => g.mapping !== 'standard' || RC_ID_RE.test(g.id));
+      if (rc) {
+        nextSrc = 'WEB_RC';
+        nextId = `RC · ${cleanName(rc.id, 'RADIO')}`;
+        if (rc.mapping === 'standard' && rc.buttons.length >= 8) {
+          // Undo Chromium evdev remapping of EdgeTX ABS_Z -> buttons[6] and ABS_RZ -> buttons[7]
+          rcAxes = [
+            fin(rc.axes[0]),
+            fin(rc.axes[1]),
+            fin(rc.buttons[6].value) * 2 - 1,
+            fin(rc.axes[2]),
+            fin(rc.axes[3]),
+            fin(rc.buttons[7].value) * 2 - 1,
+          ];
+        } else {
+          rcAxes = Array.from(rc.axes.slice(0, 8), fin);
+        }
+      } else {
+        const xb = pads.find((g) => g.mapping === 'standard' && g.buttons.length >= 16 && !RC_ID_RE.test(g.id)) ?? null;
+        if (xb) {
+          nextSrc = 'XBOX';
+          nextId = `XBOX · ${cleanName(xb.id, 'GAMEPAD')}`;
+          xboxGp = xb;
+        }
+      }
+    } catch {
+      /* gamepad API blocked */
+    }
+  }
+
+  if (nextSrc === 'NONE') {
     if (P.on) padLost(now);
     return;
   }
-  const fresh = !P.on;
+
+  const isRc = nextSrc === 'OS_RC' || nextSrc === 'WEB_RC';
+  const fresh = !P.on || P.src !== nextSrc;
   if (fresh) {
     P.on = true;
+    P.src = nextSrc;
     P.rc = isRc;
-    P.id = gp.id.replace(/\s*\(.*\)\s*/g, '').trim() || (isRc ? 'RC RADIO' : 'GAMEPAD');
+    P.id = nextId;
     P.gain = 0; // authority fades back in over 400 ms — no spike on reconnect
+    P.bindTarget = null;
     rcCh5SeenLow = false;
     if (isRc && S.arm !== 'ARMED' && S.thrMode !== 'DIRECT') {
-      S.thrMode = 'DIRECT'; // real RC throttle stick should default to DIRECT
+      S.thrMode = 'DIRECT'; // real RC throttle stick defaults to DIRECT
     }
   }
   P.rc = isRc;
-  if (isRc) {
-    const ax = Array.from(gp.axes.slice(0, 8), fin);
-    P.axes = ax;
-    const roll = cfg.rcOrder === 'TAER' ? (ax[1] ?? 0) : (ax[0] ?? 0);
-    const pitch = cfg.rcOrder === 'TAER' ? (ax[2] ?? 0) : (ax[1] ?? 0);
-    const thrRaw = cfg.rcOrder === 'TAER' ? (ax[0] ?? -1) : (ax[2] ?? -1);
-    const yaw = ax[3] ?? 0;
+  P.src = nextSrc;
+  if (isRc && rcAxes) {
+    P.axes = rcAxes;
+    if (P.bindTarget !== null && S.arm !== 'ARMED') {
+      for (let i = 0; i < rcAxes.length; i++) {
+        if (Math.abs((rcAxes[i] ?? 0) - (bindBase[i] ?? 0)) > 0.35) {
+          const role = P.bindTarget;
+          P.bindTarget = null;
+          setRcBind(role, { ch: i });
+          note(`BOUND ${role.toUpperCase()} -> CH${i + 1}`);
+          beep(990, 60);
+          break;
+        }
+      }
+    }
+    const axisVal = (b: RcAxisBind) => (rcAxes![b.ch] ?? 0) * (b.inv ? -1 : 1);
+    const roll = axisVal(cfg.rcMap.roll);
+    const pitch = axisVal(cfg.rcMap.pitch);
+    const thrRaw = axisVal(cfg.rcMap.thr);
+    const yaw = axisVal(cfg.rcMap.yaw);
     P.rx = roll;
     P.ry = -pitch; // EdgeTX pitch forward is +1; engine.ts negates P.ry
     P.lx = yaw;
     P.ly = -thrRaw; // visual left-stick scope only
     P.rt = clamp(((thrRaw + 1) * 0.5 - 0.02) / 0.98, 0, 1); // 2% bottom deadzone -> stick down = exact 0
-    P.lt = 0;
+    P.lt = 0; // never let RC throttle trigger Xbox Precision!
     P.bits = 0; // never map raw RC buttons to Xbox KILL/TAKEOFF
     if (fresh) P.prev = 0;
-  } else {
+  } else if (xboxGp) {
     let b = 0;
-    for (let i = 0; i < 16; i++) if (gp.buttons[i].pressed) b |= 1 << i;
+    for (let i = 0; i < 16; i++) if (xboxGp.buttons[i].pressed) b |= 1 << i;
     if (fresh) P.prev = b & ~2; // swallow phantom button edges, but never a held KILL
-    P.axes = Array.from(gp.axes.slice(0, 4), fin);
-    P.lx = fin(gp.axes[0]);
-    P.ly = fin(gp.axes[1]);
-    P.rx = fin(gp.axes[2]);
-    P.ry = fin(gp.axes[3]);
-    P.lt = fin(gp.buttons[6].value);
-    P.rt = fin(gp.buttons[7].value);
+    P.axes = Array.from(xboxGp.axes.slice(0, 4), fin);
+    P.lx = fin(xboxGp.axes[0]);
+    P.ly = fin(xboxGp.axes[1]);
+    P.rx = fin(xboxGp.axes[2]);
+    P.ry = fin(xboxGp.axes[3]);
+    P.lt = fin(xboxGp.buttons[6].value);
+    P.rt = fin(xboxGp.buttons[7].value);
     P.bits = b;
   }
   if (fresh) {
@@ -308,8 +433,10 @@ const ramp = (v: number, t: number, dt: number) => toward(v, t, (t === 0 ? 6 : 4
 const FLIGHT = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
 const OWNED = new Set([...FLIGHT, 'Space', 'Enter', 'Escape', 'ShiftLeft', 'ShiftRight', 'KeyR', 'KeyT', 'KeyL', 'KeyM', 'KeyH', 'Digit1', 'Digit2', 'BracketLeft', 'BracketRight']);
 const typing = (e: KeyboardEvent) => {
-  const t = e.target as HTMLInputElement | null;
-  return !!t && t.tagName === 'INPUT' && (t.type === 'text' || t.type === 'number');
+  const t = e.target as HTMLInputElement | HTMLSelectElement | null;
+  if (!t) return false;
+  if (t.tagName === 'SELECT') return true;
+  return t.tagName === 'INPUT' && (t.type === 'text' || t.type === 'number');
 };
 
 function onKeyDown(e: KeyboardEvent) {
@@ -474,13 +601,13 @@ function tick(now: number) {
     if (!chord) armLatch = false;
   }
 
-  // 6b · optional RC radio CH5 (AUX1) arm switch (opt-in, requires low->high edge + thr 0 + centred)
-  if (P.on && P.rc && cfg.rcArm && P.axes.length >= 5) {
-    const ch5 = P.axes[4];
-    if (ch5 < -0.2) rcCh5SeenLow = true;
-    if (S.arm === 'ARMED' && ch5 < 0.0) {
+  // 6b · optional RC radio ARM switch (opt-in, uses mapped arm channel, low->high edge + thr 0 + centred)
+  if (P.on && P.rc && cfg.rcArm && P.axes.length > cfg.rcMap.arm.ch) {
+    const armVal = (P.axes[cfg.rcMap.arm.ch] ?? -1) * (cfg.rcMap.arm.inv ? -1 : 1);
+    if (armVal < -0.2) rcCh5SeenLow = true;
+    if (S.arm === 'ARMED' && armVal < 0.0) {
       armAction(now);
-    } else if (S.arm === 'SAFE' && rcCh5SeenLow && ch5 > 0.5) {
+    } else if (S.arm === 'SAFE' && rcCh5SeenLow && armVal > 0.5) {
       if (thr0 && ctr && linkOk) {
         armAction(now);
       } else {

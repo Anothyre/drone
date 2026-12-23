@@ -2682,10 +2682,19 @@ The 50 Hz uplink lives HERE, in its own thread - not in the browser:
     UI stale  -> centres roll/pitch/yaw, holds throttle, then ramps it down, then latches KILL
     always    -> z = 0 unless armed, z <= cap, finite values only, ABORT preempts + latches
 """
-import argparse, asyncio, base64, csv, hashlib, json, math, socket, struct, threading, time, webbrowser
+import argparse, asyncio, base64, csv, hashlib, json, math, os, re, select, socket, struct, threading, time, webbrowser
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+RC_NAME_RE = re.compile(r"edgetx|opentx|radiomaster|pocket|boxer|tx12|tx16|zorro|frsky|jumper|tbs|betafpv", re.I)
+JSIOCGAXES = 0x80016A11
+JSIOCGBUTTONS = 0x80016A12
+JSIOCGNAME_128 = 0x80806A13
 
 MAGIC = 0x44524F4E
 RATE_HZ = 50
@@ -2835,6 +2844,90 @@ class FlightLog:
                 self.f.flush()
 
 
+# ───────────────────────────── native Linux RC USB joystick reader (bypasses browser evdev remapping)
+class RcHidReader:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.name = None
+        self.axes = []
+        self.stop = threading.Event()
+
+    def snapshot(self):
+        with self.lock:
+            if self.name is None or len(self.axes) < 4:
+                return None
+            return {"name": self.name, "ch": list(self.axes[:8])}
+
+    def _probe(self):
+        if fcntl is None:
+            return None
+        for idx in range(8):
+            path = f"/dev/input/js{idx}"
+            if not os.path.exists(path):
+                continue
+            fd = None
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+                n_axes = struct.unpack("B", fcntl.ioctl(fd, JSIOCGAXES, b"\x00"))[0]
+                _n_btns = struct.unpack("B", fcntl.ioctl(fd, JSIOCGBUTTONS, b"\x00"))[0]
+                buf = bytearray(128)
+                fcntl.ioctl(fd, JSIOCGNAME_128, buf)
+                name = bytes(buf).split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+                if n_axes >= 4 and RC_NAME_RE.search(name):
+                    return fd, path, name, n_axes
+                os.close(fd)
+            except OSError:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+        return None
+
+    def run(self):
+        if fcntl is None:
+            return
+        while not self.stop.is_set():
+            found = self._probe()
+            if not found:
+                time.sleep(0.5)
+                continue
+            fd, path, name, n_axes = found
+            axes = [0.0] * max(8, n_axes)
+            with self.lock:
+                self.name = name
+                self.axes = list(axes[:8])
+            print(f"\n[gs] RC HID connected: {name} ({n_axes} axes, {path})", flush=True)
+            try:
+                while not self.stop.is_set():
+                    r, _, _ = select.select([fd], [], [], 0.1)
+                    if not r:
+                        continue
+                    data = os.read(fd, 8 * 64)
+                    if not data:
+                        break
+                    changed = False
+                    for i in range(0, len(data) - (len(data) % 8), 8):
+                        _ts, val, typ, num = struct.unpack("IhBB", data[i:i + 8])
+                        if (typ & ~0x80) == 2 and num < len(axes):
+                            axes[num] = round(clamp(val / 32767.0, -1.0, 1.0), 4)
+                            changed = True
+                    if changed:
+                        with self.lock:
+                            self.axes = list(axes[:8])
+            except OSError:
+                pass
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                with self.lock:
+                    self.name = None
+                    self.axes = []
+                print(f"\n[gs] RC HID disconnected: {name}", flush=True)
+
+
 # ───────────────────────────── 50 Hz uplink core
 class Core:
     def __init__(self, host, port, cap, land_on_loss):
@@ -2857,6 +2950,7 @@ class Core:
         self.tlm_n, self.tlm_t, self.tlm_hex, self.tlm = 0, 0.0, "", None
         self.pid_seq = 0
         self.pid_last = None
+        self.rc_hid = RcHidReader()
         self.stop = threading.Event()
         self.sid = int(time.time() * 1000) & 0xFFFFFF           # lets the UI detect a bridge restart
 
@@ -2938,6 +3032,7 @@ class Core:
                     "armed": self.armed, "killed": self.killed, "mode": self.last_mode,
                     "hex": self.last_pkt.hex(), "log": self.log.name, "rows": self.log.n,
                     "pid_seq": self.pid_seq,
+                    "rc": self.rc_hid.snapshot(),
                     "tlm": {"n": self.tlm_n, "hex": self.tlm_hex, "data": self.tlm,
                             "age": round(time.perf_counter() - self.tlm_t, 2) if self.tlm_n else None}}
 
@@ -3067,6 +3162,7 @@ async def amain(args):
     core = Core(host, int(port or 14550), clamp(args.cap, 0.1, 1.0), args.land_on_loss)
     core.log.set(args.log)
     threading.Thread(target=core.run, name="uplink-50hz", daemon=True).start()
+    threading.Thread(target=core.rc_hid.run, name="rc-hid", daemon=True).start()
     web, client = find_web(), {"w": None}
 
     def origin_ok(origin):
@@ -3133,14 +3229,14 @@ async def amain(args):
     async def status():
         n = 0
         while True:
-            await asyncio.sleep(0.04)
+            await asyncio.sleep(0.02)
             w, n = client["w"], n + 1
             if w and w.transport.get_write_buffer_size() < 65536:
                 try:
                     w.write(ws_frame(json.dumps(core.snapshot()).encode()))
                 except Exception:
                     pass
-            if n % 10 == 0:
+            if n % 20 == 0:
                 state = "KILLED" if core.killed else "ARMED" if core.armed else "SAFE"
                 print(f"\r[gs] TX {core.hz:5.1f} Hz  seq {core.seq:5d}  -> {core.target[0]}:{core.target[1]}  "
                       f"UI {'on ' if w else 'off'}  {core.fs:7s}  {state:6s}  z {core.out[2]:.2f}  err {core.err}   ", end="", flush=True)
@@ -3155,6 +3251,7 @@ async def amain(args):
         await asyncio.gather(server.serve_forever(), status())
     finally:
         core.stop.set()
+        core.rc_hid.stop.set()
         core.log.set(False)
 
 
@@ -3287,6 +3384,7 @@ export interface BridgeStatus {
   log: string | null;
   rows: number;
   pid_seq?: number;
+  rc?: { name: string; ch: number[] } | null;
   // Downlink (UDP 14551) decoded by decode_telemetry() in bridge.py.
   tlm: { n: number; age: number | null; hex: string; data: TelemetryData | null };
 }
@@ -3388,15 +3486,73 @@ const toward = (v: number, t: number, d: number) => (v < t ? Math.min(t, v + d) 
 const fin = (v: number) => (Number.isFinite(v) ? v : 0);
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
 
-// ───────────────────────── settings (persisted)
-const DEF = { cap: 0.7, dz: 0.1, expo: 0.4, kb: 0.6, grace: 2, descent: true, invR: false, invP: false, invY: false, sound: true, rcOrder: 'AETR' as 'AETR' | 'TAER', rcArm: false };
+// ───────────────────────── RC channel map & settings (persisted)
+export interface RcAxisBind { ch: number; inv: boolean }
+export interface RcMap {
+  roll: RcAxisBind;
+  pitch: RcAxisBind;
+  thr: RcAxisBind;
+  yaw: RcAxisBind;
+  arm: RcAxisBind;
+}
+export type RcRole = keyof RcMap;
+
+export const RC_PRESETS: Record<'AETR' | 'TAER', RcMap> = {
+  AETR: {
+    roll: { ch: 0, inv: false },
+    pitch: { ch: 1, inv: false },
+    thr: { ch: 2, inv: false },
+    yaw: { ch: 3, inv: false },
+    arm: { ch: 4, inv: false },
+  },
+  TAER: {
+    thr: { ch: 0, inv: false },
+    roll: { ch: 1, inv: false },
+    pitch: { ch: 2, inv: false },
+    yaw: { ch: 3, inv: false },
+    arm: { ch: 4, inv: false },
+  },
+};
+
+const cloneRcMap = (m: RcMap): RcMap => ({
+  roll: { ...m.roll },
+  pitch: { ...m.pitch },
+  thr: { ...m.thr },
+  yaw: { ...m.yaw },
+  arm: { ...m.arm },
+});
+
+const DEF = {
+  cap: 0.7, dz: 0.1, expo: 0.4, kb: 0.6, grace: 2,
+  descent: true, invR: false, invP: false, invY: false, sound: true,
+  rcArm: false,
+  rcMap: cloneRcMap(RC_PRESETS.AETR),
+};
 export type Cfg = typeof DEF;
 const KEY = 'topgnd.gs.v1';
-export const cfg: Cfg = { ...DEF };
+export const cfg: Cfg = { ...DEF, rcMap: cloneRcMap(RC_PRESETS.AETR) };
 try {
-  Object.assign(cfg, JSON.parse(localStorage.getItem(KEY) || '{}'));
+  const saved = JSON.parse(localStorage.getItem(KEY) || '{}');
+  Object.assign(cfg, saved);
+  if (saved?.rcMap && typeof saved.rcMap === 'object') {
+    cfg.rcMap = {
+      roll: { ...RC_PRESETS.AETR.roll, ...saved.rcMap.roll },
+      pitch: { ...RC_PRESETS.AETR.pitch, ...saved.rcMap.pitch },
+      thr: { ...RC_PRESETS.AETR.thr, ...saved.rcMap.thr },
+      yaw: { ...RC_PRESETS.AETR.yaw, ...saved.rcMap.yaw },
+      arm: { ...RC_PRESETS.AETR.arm, ...saved.rcMap.arm },
+    };
+  } else {
+    cfg.rcMap = cloneRcMap(RC_PRESETS.AETR);
+  }
 } catch {
   /* defaults */
+}
+export function setRcMap(next: RcMap) {
+  setCfg({ rcMap: cloneRcMap(next) });
+}
+export function setRcBind(role: RcRole, patch: Partial<RcAxisBind>) {
+  setCfg({ rcMap: { ...cloneRcMap(cfg.rcMap), [role]: { ...cfg.rcMap[role], ...patch } } });
 }
 export function setCfg(p: Partial<Cfg>) {
   Object.assign(cfg, p);
@@ -3415,7 +3571,14 @@ export const S = {
   arm: 'SAFE' as Arm,
   thrMode: 'DIRECT' as ThrMode,
   fltMode: 'STAB' as 'STAB' | 'ALT',
-  pad: { on: false, lost: false, lostAt: 0, id: '', gain: 0, lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, bits: 0, prev: 0, rc: false, axes: [] as number[] },
+  pad: {
+    on: false, lost: false, lostAt: 0, id: '', gain: 0,
+    lx: 0, ly: 0, rx: 0, ry: 0, lt: 0, rt: 0, bits: 0, prev: 0,
+    rc: false,
+    src: 'NONE' as 'NONE' | 'OS_RC' | 'WEB_RC' | 'XBOX',
+    axes: [] as number[],
+    bindTarget: null as RcRole | null,
+  },
   raw: { roll: 0, pitch: 0, yaw: 0, climb: 0, thr: 0, fine: 0 }, // shaped pilot input, before the interlock
   out: { x: 0, y: 0, z: 0, yaw: 0 }, // exactly what goes on the wire
   hold: 0,
@@ -3561,9 +3724,19 @@ export const armHold = (on: boolean) => {
   S.uiArm = on;
 };
 
-// ───────────────────────── gamepad (hot-plug safe, Xbox standard + EdgeTX/RadioMaster RC USB joystick)
+// ───────────────────────── gamepad (hot-plug safe, OS HID RC > browser RC > standard Xbox)
 const RC_ID_RE = /edgetx|opentx|radiomaster|frsky|tbs|jumper|betafpv|tx12|tx16|boxer|pocket|zorro/i;
 let rcCh5SeenLow = false;
+let bindBase: number[] = [];
+
+export function startRcBind(role: RcRole | null) {
+  if (role !== null && S.arm === 'ARMED') return;
+  S.pad.bindTarget = role;
+  bindBase = role !== null ? [...S.pad.axes] : [];
+  bump();
+}
+
+const cleanName = (s: string, fallback: string) => s.replace(/\s*\(.*\)\s*/g, '').trim() || fallback;
 
 function padLost(now: number) {
   const P = S.pad;
@@ -3574,7 +3747,9 @@ function padLost(now: number) {
   P.bits = P.prev = 0;
   P.gain = 0;
   P.rc = false;
+  P.src = 'NONE';
   P.axes = [];
+  P.bindTarget = null;
   rcCh5SeenLow = false;
   if (S.arm === 'ARMED') {
     if (S.thrMode === 'DIRECT' && kb.thr < 0.001) {
@@ -3591,63 +3766,111 @@ function padLost(now: number) {
 }
 
 function readPad(now: number) {
-  let gp: Gamepad | null = null;
-  let isRc = false;
-  try {
-    const pads = Array.from(navigator.getGamepads?.() ?? []).filter((g): g is Gamepad => !!g && g.connected && g.axes.length >= 4);
-    const rc = pads.find((g) => g.mapping !== 'standard' || RC_ID_RE.test(g.id));
-    if (rc) {
-      gp = rc;
-      isRc = true;
-    } else {
-      gp = pads.find((g) => g.mapping === 'standard' && g.buttons.length >= 16) ?? null;
-    }
-  } catch {
-    /* gamepad API blocked */
-  }
   const P = S.pad;
-  if (!gp) {
+  let nextSrc: 'NONE' | 'OS_RC' | 'WEB_RC' | 'XBOX' = 'NONE';
+  let nextId = '';
+  let rcAxes: number[] | null = null;
+  let xboxGp: Gamepad | null = null;
+
+  // Priority 1: Native Linux OS HID RC reader from bridge.py (unmangled raw EdgeTX channels)
+  const osRc = link.up ? link.st?.rc : null;
+  if (osRc && Array.isArray(osRc.ch) && osRc.ch.length >= 4) {
+    nextSrc = 'OS_RC';
+    nextId = `RC · ${cleanName(osRc.name, 'RADIO')}`;
+    rcAxes = osRc.ch.slice(0, 8).map(fin);
+  } else {
+    // Priority 2 & 3: Browser Gamepad API (Windows / preview fallback / Xbox)
+    try {
+      const pads = Array.from(navigator.getGamepads?.() ?? []).filter((g): g is Gamepad => !!g && g.connected && g.axes.length >= 4);
+      const rc = pads.find((g) => g.mapping !== 'standard' || RC_ID_RE.test(g.id));
+      if (rc) {
+        nextSrc = 'WEB_RC';
+        nextId = `RC · ${cleanName(rc.id, 'RADIO')}`;
+        if (rc.mapping === 'standard' && rc.buttons.length >= 8) {
+          // Undo Chromium evdev remapping of EdgeTX ABS_Z -> buttons[6] and ABS_RZ -> buttons[7]
+          rcAxes = [
+            fin(rc.axes[0]),
+            fin(rc.axes[1]),
+            fin(rc.buttons[6].value) * 2 - 1,
+            fin(rc.axes[2]),
+            fin(rc.axes[3]),
+            fin(rc.buttons[7].value) * 2 - 1,
+          ];
+        } else {
+          rcAxes = Array.from(rc.axes.slice(0, 8), fin);
+        }
+      } else {
+        const xb = pads.find((g) => g.mapping === 'standard' && g.buttons.length >= 16 && !RC_ID_RE.test(g.id)) ?? null;
+        if (xb) {
+          nextSrc = 'XBOX';
+          nextId = `XBOX · ${cleanName(xb.id, 'GAMEPAD')}`;
+          xboxGp = xb;
+        }
+      }
+    } catch {
+      /* gamepad API blocked */
+    }
+  }
+
+  if (nextSrc === 'NONE') {
     if (P.on) padLost(now);
     return;
   }
-  const fresh = !P.on;
+
+  const isRc = nextSrc === 'OS_RC' || nextSrc === 'WEB_RC';
+  const fresh = !P.on || P.src !== nextSrc;
   if (fresh) {
     P.on = true;
+    P.src = nextSrc;
     P.rc = isRc;
-    P.id = gp.id.replace(/\s*\(.*\)\s*/g, '').trim() || (isRc ? 'RC RADIO' : 'GAMEPAD');
+    P.id = nextId;
     P.gain = 0; // authority fades back in over 400 ms — no spike on reconnect
+    P.bindTarget = null;
     rcCh5SeenLow = false;
     if (isRc && S.arm !== 'ARMED' && S.thrMode !== 'DIRECT') {
-      S.thrMode = 'DIRECT'; // real RC throttle stick should default to DIRECT
+      S.thrMode = 'DIRECT'; // real RC throttle stick defaults to DIRECT
     }
   }
   P.rc = isRc;
-  if (isRc) {
-    const ax = Array.from(gp.axes.slice(0, 8), fin);
-    P.axes = ax;
-    const roll = cfg.rcOrder === 'TAER' ? (ax[1] ?? 0) : (ax[0] ?? 0);
-    const pitch = cfg.rcOrder === 'TAER' ? (ax[2] ?? 0) : (ax[1] ?? 0);
-    const thrRaw = cfg.rcOrder === 'TAER' ? (ax[0] ?? -1) : (ax[2] ?? -1);
-    const yaw = ax[3] ?? 0;
+  P.src = nextSrc;
+  if (isRc && rcAxes) {
+    P.axes = rcAxes;
+    if (P.bindTarget !== null && S.arm !== 'ARMED') {
+      for (let i = 0; i < rcAxes.length; i++) {
+        if (Math.abs((rcAxes[i] ?? 0) - (bindBase[i] ?? 0)) > 0.35) {
+          const role = P.bindTarget;
+          P.bindTarget = null;
+          setRcBind(role, { ch: i });
+          note(`BOUND ${role.toUpperCase()} -> CH${i + 1}`);
+          beep(990, 60);
+          break;
+        }
+      }
+    }
+    const axisVal = (b: RcAxisBind) => (rcAxes![b.ch] ?? 0) * (b.inv ? -1 : 1);
+    const roll = axisVal(cfg.rcMap.roll);
+    const pitch = axisVal(cfg.rcMap.pitch);
+    const thrRaw = axisVal(cfg.rcMap.thr);
+    const yaw = axisVal(cfg.rcMap.yaw);
     P.rx = roll;
     P.ry = -pitch; // EdgeTX pitch forward is +1; engine.ts negates P.ry
     P.lx = yaw;
     P.ly = -thrRaw; // visual left-stick scope only
     P.rt = clamp(((thrRaw + 1) * 0.5 - 0.02) / 0.98, 0, 1); // 2% bottom deadzone -> stick down = exact 0
-    P.lt = 0;
+    P.lt = 0; // never let RC throttle trigger Xbox Precision!
     P.bits = 0; // never map raw RC buttons to Xbox KILL/TAKEOFF
     if (fresh) P.prev = 0;
-  } else {
+  } else if (xboxGp) {
     let b = 0;
-    for (let i = 0; i < 16; i++) if (gp.buttons[i].pressed) b |= 1 << i;
+    for (let i = 0; i < 16; i++) if (xboxGp.buttons[i].pressed) b |= 1 << i;
     if (fresh) P.prev = b & ~2; // swallow phantom button edges, but never a held KILL
-    P.axes = Array.from(gp.axes.slice(0, 4), fin);
-    P.lx = fin(gp.axes[0]);
-    P.ly = fin(gp.axes[1]);
-    P.rx = fin(gp.axes[2]);
-    P.ry = fin(gp.axes[3]);
-    P.lt = fin(gp.buttons[6].value);
-    P.rt = fin(gp.buttons[7].value);
+    P.axes = Array.from(xboxGp.axes.slice(0, 4), fin);
+    P.lx = fin(xboxGp.axes[0]);
+    P.ly = fin(xboxGp.axes[1]);
+    P.rx = fin(xboxGp.axes[2]);
+    P.ry = fin(xboxGp.axes[3]);
+    P.lt = fin(xboxGp.buttons[6].value);
+    P.rt = fin(xboxGp.buttons[7].value);
     P.bits = b;
   }
   if (fresh) {
@@ -3685,8 +3908,10 @@ const ramp = (v: number, t: number, dt: number) => toward(v, t, (t === 0 ? 6 : 4
 const FLIGHT = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
 const OWNED = new Set([...FLIGHT, 'Space', 'Enter', 'Escape', 'ShiftLeft', 'ShiftRight', 'KeyR', 'KeyT', 'KeyL', 'KeyM', 'KeyH', 'Digit1', 'Digit2', 'BracketLeft', 'BracketRight']);
 const typing = (e: KeyboardEvent) => {
-  const t = e.target as HTMLInputElement | null;
-  return !!t && t.tagName === 'INPUT' && (t.type === 'text' || t.type === 'number');
+  const t = e.target as HTMLInputElement | HTMLSelectElement | null;
+  if (!t) return false;
+  if (t.tagName === 'SELECT') return true;
+  return t.tagName === 'INPUT' && (t.type === 'text' || t.type === 'number');
 };
 
 function onKeyDown(e: KeyboardEvent) {
@@ -3851,13 +4076,13 @@ function tick(now: number) {
     if (!chord) armLatch = false;
   }
 
-  // 6b · optional RC radio CH5 (AUX1) arm switch (opt-in, requires low->high edge + thr 0 + centred)
-  if (P.on && P.rc && cfg.rcArm && P.axes.length >= 5) {
-    const ch5 = P.axes[4];
-    if (ch5 < -0.2) rcCh5SeenLow = true;
-    if (S.arm === 'ARMED' && ch5 < 0.0) {
+  // 6b · optional RC radio ARM switch (opt-in, uses mapped arm channel, low->high edge + thr 0 + centred)
+  if (P.on && P.rc && cfg.rcArm && P.axes.length > cfg.rcMap.arm.ch) {
+    const armVal = (P.axes[cfg.rcMap.arm.ch] ?? -1) * (cfg.rcMap.arm.inv ? -1 : 1);
+    if (armVal < -0.2) rcCh5SeenLow = true;
+    if (S.arm === 'ARMED' && armVal < 0.0) {
       armAction(now);
-    } else if (S.arm === 'SAFE' && rcCh5SeenLow && ch5 > 0.5) {
+    } else if (S.arm === 'SAFE' && rcCh5SeenLow && armVal > 0.5) {
       if (thr0 && ctr && linkOk) {
         armAction(now);
       } else {
@@ -3991,7 +4216,7 @@ export function sendPid(p: PidParams) {
 
 ````tsx
 import { useRef, useState } from 'react';
-import { S, bump, cfg, DEFAULT_PID, RIG_PID, loadPid, savePid, sendPid, setCfg, setTarget, type Cfg, type PidParams } from '../core/engine';
+import { S, bump, cfg, DEFAULT_PID, RC_PRESETS, RIG_PID, loadPid, savePid, sendPid, setCfg, setRcBind, setRcMap, setTarget, startRcBind, type Cfg, type PidParams, type RcRole } from '../core/engine';
 import { link } from '../core/link';
 import { useFrame, useSnap, useTicker } from './hooks';
 
@@ -4177,33 +4402,88 @@ export function Settings({ open }: { open: boolean }) {
       </div>
       {S.pad.rc && (
         <div className="space-y-2 border-t border-line pt-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="lbl !text-fg">RC RADIO</span>
-            <span className="num truncate text-[10px] text-mute">{S.pad.id.slice(0, 24)}</span>
+            <span className={`px-1.5 py-0.5 text-[9px] font-semibold tracking-[0.12em] ${S.pad.src === 'OS_RC' ? 'bg-ok text-bg' : 'border border-warn text-warn'}`}>
+              {S.pad.src === 'OS_RC' ? 'OS HID · DIRECT' : 'WEB GAMEPAD'}
+            </span>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="seg">
-              <button className="!px-2.5 !py-1 !text-[10px]" data-on={cfg.rcOrder === 'AETR'} onClick={() => setCfg({ rcOrder: 'AETR' })}>
-                AETR
-              </button>
-              <button className="!px-2.5 !py-1 !text-[10px]" data-on={cfg.rcOrder === 'TAER'} onClick={() => setCfg({ rcOrder: 'TAER' })}>
-                TAER
-              </button>
-            </div>
+          <div className="flex items-center gap-1.5">
             <button
-              className={`ml-auto cursor-pointer border px-2 py-1 text-[10px] tracking-[0.12em] ${
+              className="cursor-pointer border border-line px-2 py-1 text-[10px] tracking-[0.1em] text-mute hover:border-fg hover:text-fg"
+              onClick={() => setRcMap(RC_PRESETS.AETR)}
+            >
+              POCKET AETR
+            </button>
+            <button
+              className="cursor-pointer border border-line px-2 py-1 text-[10px] tracking-[0.1em] text-mute hover:border-fg hover:text-fg"
+              onClick={() => setRcMap(RC_PRESETS.TAER)}
+            >
+              TAER
+            </button>
+            <button
+              className={`ml-auto cursor-pointer border px-2 py-1 text-[10px] tracking-[0.1em] ${
                 cfg.rcArm ? 'border-warn bg-warn text-bg' : 'border-line text-mute hover:text-fg'
               }`}
               onClick={() => setCfg({ rcArm: !cfg.rcArm })}
             >
-              CH5 ARM: {cfg.rcArm ? 'ON' : 'OFF'}
+              ARM SW: {cfg.rcArm ? 'ON' : 'OFF'}
             </button>
           </div>
-          <div className="grid grid-cols-3 gap-1 text-[10px]">
-            {['CH1', 'CH2', 'CH3', 'CH4', 'CH5', 'CH6'].map((lbl, idx) => (
-              <div key={lbl} className="flex justify-between border border-line bg-bg px-1.5 py-0.5">
-                <span className="text-mute">{lbl}</span>
-                <span className="num">{(S.pad.axes[idx] ?? 0).toFixed(2)}</span>
+          <div className="space-y-1">
+            {([
+              ['roll', 'ROLL'],
+              ['pitch', 'PITCH'],
+              ['thr', 'THROTTLE'],
+              ['yaw', 'YAW'],
+              ['arm', 'ARM SW'],
+            ] as [RcRole, string][]).map(([role, label]) => {
+              const bind = cfg.rcMap[role];
+              const rawVal = (S.pad.axes[bind.ch] ?? 0) * (bind.inv ? -1 : 1);
+              const pct = Math.max(0, Math.min(100, (rawVal + 1) * 50));
+              const binding = S.pad.bindTarget === role;
+              return (
+                <div key={role} className="grid grid-cols-[62px_54px_1fr_34px_54px] items-center gap-1 text-[10px]">
+                  <span className="lbl !text-[9px]">{label}</span>
+                  <select
+                    value={bind.ch}
+                    onChange={(e) => setRcBind(role, { ch: Number(e.target.value) })}
+                    className="num border border-line bg-bg px-1 py-0.5 text-[10px] outline-none focus:border-fg"
+                  >
+                    {[0, 1, 2, 3, 4, 5, 6, 7].map((ch) => (
+                      <option key={ch} value={ch}>{`CH${ch + 1}`}</option>
+                    ))}
+                  </select>
+                  <button
+                    disabled={S.arm === 'ARMED'}
+                    onClick={() => startRcBind(binding ? null : role)}
+                    className={`cursor-pointer border px-1.5 py-0.5 text-[9px] tracking-[0.08em] ${
+                      binding ? 'blink border-warn bg-warn text-bg' : 'border-line text-mute hover:border-fg hover:text-fg'
+                    }`}
+                  >
+                    {binding ? 'MOVE...' : 'BIND'}
+                  </button>
+                  <button
+                    onClick={() => setRcBind(role, { inv: !bind.inv })}
+                    className={`cursor-pointer border px-1 py-0.5 text-[9px] ${
+                      bind.inv ? 'border-fg bg-fg text-bg' : 'border-line text-mute hover:text-fg'
+                    }`}
+                  >
+                    INV
+                  </button>
+                  <div className="relative h-4 border border-line bg-bg">
+                    <div className="absolute inset-y-0 left-0 bg-ok/40" style={{ width: `${pct.toFixed(0)}%` }} />
+                    <span className="num relative block text-center text-[9px] leading-4">{rawVal.toFixed(2)}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="grid grid-cols-4 gap-1 pt-1 text-[9px]">
+            {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+              <div key={i} className="flex justify-between border border-line bg-bg px-1 py-0.5">
+                <span className="text-mute">{`C${i + 1}`}</span>
+                <span className="num">{(S.pad.axes[i] ?? 0).toFixed(2)}</span>
               </div>
             ))}
           </div>
